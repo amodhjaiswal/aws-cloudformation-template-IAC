@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ElastiCache sub-master — creates Redis security group and Redis replication group.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  VpcCidr:
+    Type: String
+
+  PrivateSubnetIds:
+    Type: String
+
+  RedisNodeType:
+    Type: String
+
+  RedisNumNodes:
+    Type: String
+
+Resources:
+
+  SecurityGroupStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./security-group.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+        VpcId:       !Ref VpcId
+        VpcCidr:     !Ref VpcCidr
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  RedisStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SecurityGroupStack
+    Properties:
+      TemplateURL: ./redis.yaml
+      Parameters:
+        Environment:     !Ref Environment
+        ProjectName:     !Ref ProjectName
+        PrivateSubnetIds: !Ref PrivateSubnetIds
+        SecurityGroupId: !GetAtt SecurityGroupStack.Outputs.RedisSecurityGroupId
+        RedisNodeType:   !Ref RedisNodeType
+        RedisNumNodes:   !Ref RedisNumNodes
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  RedisEndpoint:
+    Value: !GetAtt RedisStack.Outputs.RedisEndpoint
+
+  RedisPort:
+    Value: !GetAtt RedisStack.Outputs.RedisPort
+
+  RedisSecurityGroupId:
+    Value: !GetAtt SecurityGroupStack.Outputs.RedisSecurityGroupId

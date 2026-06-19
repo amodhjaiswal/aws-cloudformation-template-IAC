@@ -1,0 +1,93 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Admin frontend sub-master — private S3 bucket, CloudFront distribution (OAC), and bucket policy.
+  Serves the admin frontend SPA. All 403/404s rewritten to /index.html for client-side routing.
+  Deploy order: S3Stack → CloudFrontStack → BucketPolicy (in this template).
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  ACMCertArn:
+    Type: String
+
+  DomainName:
+    Type: String
+
+  CfWafWebAclArn:
+    Type: String
+    Default: ""
+
+Resources:
+
+  # ── S3 Bucket ─────────────────────────────────────────────────────────────
+  S3Stack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./s3.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── CloudFront Distribution ────────────────────────────────────────────────
+  CloudFrontStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: S3Stack
+    Properties:
+      TemplateURL: ./cloudfront.yaml
+      Parameters:
+        Environment:              !Ref Environment
+        ProjectName:              !Ref ProjectName
+        BucketRegionalDomainName: !GetAtt S3Stack.Outputs.BucketRegionalDomainName
+        ACMCertArn:               !Ref ACMCertArn
+        DomainName:               !Ref DomainName
+        CfWafWebAclArn:           !Ref CfWafWebAclArn
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── Bucket Policy — grants CloudFront OAC access to the private bucket ─────
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: CloudFrontStack
+    Properties:
+      Bucket: !GetAtt S3Stack.Outputs.BucketName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid:    AllowCloudFrontOAC
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action:   s3:GetObject
+            Resource: !Sub "${S3Stack.Outputs.BucketArn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub
+                  - "arn:aws:cloudfront::${AWS::AccountId}:distribution/${DistId}"
+                  - DistId: !GetAtt CloudFrontStack.Outputs.DistributionId
+
+Outputs:
+  BucketName:
+    Value: !GetAtt S3Stack.Outputs.BucketName
+    Description: Upload built admin frontend assets here
+
+  BucketArn:
+    Value: !GetAtt S3Stack.Outputs.BucketArn
+
+  CloudFrontDomain:
+    Value: !GetAtt CloudFrontStack.Outputs.DistributionDomain
+    Description: Use this as your admin frontend URL (or map a CNAME)
+
+  DistributionId:
+    Value: !GetAtt CloudFrontStack.Outputs.DistributionId
+    Description: Use this to invalidate the cache after each deploy

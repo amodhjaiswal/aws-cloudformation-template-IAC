@@ -1,0 +1,43 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ElastiCache Redis security group — allows port 6379 from within the VPC CIDR only.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  VpcCidr:
+    Type: String
+
+Resources:
+
+  RedisSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment}-redis-sg"
+      VpcId:            !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort:   6379
+          ToPort:     6379
+          CidrIp:     !Ref VpcCidr
+          Description: Redis from VPC CIDR
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp:     0.0.0.0/0
+          Description: Allow all outbound
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-redis-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  RedisSecurityGroupId:
+    Value: !Ref RedisSecurityGroup

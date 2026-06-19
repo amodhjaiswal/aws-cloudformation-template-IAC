@@ -1,0 +1,359 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Regional WAF Web ACL attached to the backend ALB and frontend ALB.
+  Rules: IP whitelist/blacklist, AWS Managed IP Reputation, Anonymous IP,
+  Known Bad Inputs, Core Rule Set, Linux, SQLi, rate limiting, geo blocking.
+  CloudWatch logging with authorization/cookie field redaction.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  BackendALBArn:
+    Type: String
+    Description: ARN of the backend ALB
+
+  FrontendALBArn:
+    Type: String
+    Description: ARN of the frontend ALB
+
+  RateLimit:
+    Type: Number
+    Default: 2000
+    Description: Max requests per 5 minutes per IP before blocking
+
+  # Comma-separated CIDRs, e.g. "10.0.0.1/32,203.0.113.0/24"
+  # Default is loopback — effectively no whitelist until you add real IPs
+  WhitelistIPs:
+    Type: String
+    Default: "127.0.0.1/32"
+    Description: Comma-separated IPv4 CIDRs to always allow
+
+  # Default is TEST-NET documentation range — effectively no blacklist
+  BlacklistIPs:
+    Type: String
+    Default: "192.0.2.0/32"
+    Description: Comma-separated IPv4 CIDRs to always block
+
+  # Comma-separated ISO country codes, e.g. "KP,IR,CU"
+  # Set to "NONE" to disable geo blocking
+  BlockedCountries:
+    Type: String
+    Default: "NONE"
+    Description: Comma-separated ISO-3166-1 alpha-2 country codes to block. Set to NONE to disable.
+
+  WafLogsRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 180, 365]
+    Description: CloudWatch log retention in days for WAF logs
+
+Conditions:
+  HasGeoBlock: !Not [!Equals [!Ref BlockedCountries, "NONE"]]
+
+Resources:
+
+  # ── IP Sets ────────────────────────────────────────────────────────────────
+  WhitelistIPSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name:               !Sub "${ProjectName}-${Environment}-ip-whitelist"
+      Scope:              REGIONAL
+      IPAddressVersion:   IPV4
+      Addresses:          !Split [",", !Ref WhitelistIPs]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-ip-whitelist" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  BlacklistIPSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name:               !Sub "${ProjectName}-${Environment}-ip-blacklist"
+      Scope:              REGIONAL
+      IPAddressVersion:   IPV4
+      Addresses:          !Split [",", !Ref BlacklistIPs]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-ip-blacklist" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── WAF Web ACL ────────────────────────────────────────────────────────────
+  WebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name:  !Sub "${ProjectName}-${Environment}-waf"
+      Scope: REGIONAL
+      DefaultAction:
+        Allow: {}
+      Rules:
+
+        # Rule 0 — IP Whitelist: always allow trusted CIDRs (priority wins over blocks below)
+        - Name:     !Sub "${ProjectName}-${Environment}-ip-whitelist-rule"
+          Priority: 0
+          Action:
+            Allow: {}
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt WhitelistIPSet.Arn
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-ip-whitelist-rule"
+            SampledRequestsEnabled:   true
+
+        # Rule 1 — AWS Managed IP Reputation List (25 WCU): block known bad IPs
+        - Name:     !Sub "${ProjectName}-${Environment}-ip-reputation-rule"
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesAmazonIpReputationList
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-ip-reputation-rule"
+            SampledRequestsEnabled:   true
+
+        # Rule 2 — AWS Managed Anonymous IP List (50 WCU): count VPN/Tor/proxy traffic
+        - Name:     !Sub "${ProjectName}-${Environment}-anonymous-ip-rule"
+          Priority: 2
+          OverrideAction:
+            Count: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesAnonymousIpList
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-anonymous-ip-rule"
+            SampledRequestsEnabled:   true
+
+        # Rule 3 — AWS Managed Known Bad Inputs (200 WCU): block exploit payloads
+        - Name:     !Sub "${ProjectName}-${Environment}-known-bad-inputs-rule"
+          Priority: 3
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesKnownBadInputsRuleSet
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-known-bad-inputs-rule"
+            SampledRequestsEnabled:   true
+
+        # Rule 4 — Allow large body for dashboard import path (before core rule set size checks)
+        - Name:     !Sub "${ProjectName}-${Environment}-large-body-allow"
+          Priority: 4
+          Action:
+            Allow: {}
+          Statement:
+            ByteMatchStatement:
+              SearchString:         /api/dashboards/import
+              FieldToMatch:
+                UriPath:            {}
+              TextTransformations:
+                - Priority: 0
+                  Type:     LOWERCASE
+              PositionalConstraint: CONTAINS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-large-body-allow"
+            SampledRequestsEnabled:   true
+
+        # Rule 5 — AWS Managed Core Rule Set (700 WCU): OWASP top 10
+        # Size/body/XSS overridden to Count to prevent false positives on API payloads
+        - Name:     !Sub "${ProjectName}-${Environment}-core-rule-set"
+          Priority: 5
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesCommonRuleSet
+              VendorName: AWS
+              RuleActionOverrides:
+                - Name: NoUserAgent_HEADER
+                  ActionToUse:
+                    Count: {}
+                - Name: UserAgent_BadBots_HEADER
+                  ActionToUse:
+                    Count: {}
+                - Name: SizeRestrictions_QUERYSTRING
+                  ActionToUse:
+                    Count: {}
+                - Name: SizeRestrictions_BODY
+                  ActionToUse:
+                    Count: {}
+                - Name: CrossSiteScripting_BODY
+                  ActionToUse:
+                    Count: {}
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-core-rule-set"
+            SampledRequestsEnabled:   true
+
+        # Rule 6 — AWS Managed Linux Rule Set (200 WCU): block Linux-specific exploits
+        - Name:     !Sub "${ProjectName}-${Environment}-linux-rule-set"
+          Priority: 6
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesLinuxRuleSet
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-linux-rule-set"
+            SampledRequestsEnabled:   true
+
+        # Rule 7 — AWS Managed SQLi Rule Set (200 WCU): block SQL injection
+        - Name:     !Sub "${ProjectName}-${Environment}-sqli-rule-set"
+          Priority: 7
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesSQLiRuleSet
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-sqli-rule-set"
+            SampledRequestsEnabled:   true
+
+        # Rule 8 — Rate Limiting (2 WCU): block IPs exceeding request threshold per 5 min
+        - Name:     !Sub "${ProjectName}-${Environment}-rate-limit-rule"
+          Priority: 8
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit:            !Ref RateLimit
+              AggregateKeyType: IP
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-rate-limit-rule"
+            SampledRequestsEnabled:   true
+
+        # Rule 9 — Geo Blocking (1 WCU): optional, excluded when BlockedCountries=NONE
+        - !If
+          - HasGeoBlock
+          - Name:     !Sub "${ProjectName}-${Environment}-geo-block-rule"
+            Priority: 9
+            Action:
+              Block: {}
+            Statement:
+              GeoMatchStatement:
+                CountryCodes: !Split [",", !Ref BlockedCountries]
+            VisibilityConfig:
+              CloudWatchMetricsEnabled: true
+              MetricName:               !Sub "${ProjectName}-${Environment}-geo-block-rule"
+              SampledRequestsEnabled:   true
+          - !Ref AWS::NoValue
+
+        # Rule 10 — IP Blacklist (1 WCU): always block known bad CIDRs
+        - Name:     !Sub "${ProjectName}-${Environment}-ip-blacklist-rule"
+          Priority: 10
+          Action:
+            Block: {}
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt BlacklistIPSet.Arn
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-ip-blacklist-rule"
+            SampledRequestsEnabled:   true
+
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName:               !Sub "${ProjectName}-${Environment}-waf"
+        SampledRequestsEnabled:   true
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-waf" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── CloudWatch Log Group ───────────────────────────────────────────────────
+  # Name MUST start with "aws-waf-logs-" (AWS WAF hard requirement)
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:    !Sub "aws-waf-logs-${ProjectName}-${Environment}"
+      RetentionInDays: !Ref WafLogsRetentionDays
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # Resource policy grants WAF delivery service permission to write to the log group.
+  # Uses Fn::Join to produce compact single-line JSON (required by AWS::Logs::ResourcePolicy).
+  WafLogGroupPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: !Sub "${ProjectName}-${Environment}-waf-log-policy"
+      PolicyDocument: !Join
+        - ""
+        - - '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"delivery.logs.amazonaws.com"},"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:'
+          - !Ref AWS::Region
+          - ":"
+          - !Ref AWS::AccountId
+          - ":log-group:aws-waf-logs-"
+          - !Ref ProjectName
+          - "-"
+          - !Ref Environment
+          - ':*","Condition":{"StringEquals":{"aws:SourceAccount":"'
+          - !Ref AWS::AccountId
+          - '"}}}]}'
+
+  # ── WAF Logging Configuration ──────────────────────────────────────────────
+  WafLoggingConfig:
+    Type: AWS::WAFv2::LoggingConfiguration
+    DependsOn:
+      - WebACL
+      - WafLogGroup
+      - WafLogGroupPolicy
+    Properties:
+      ResourceArn: !GetAtt WebACL.Arn
+      LogDestinationConfigs:
+        - !GetAtt WafLogGroup.Arn
+      RedactedFields:
+        - SingleHeader:
+            Name: authorization
+        - SingleHeader:
+            Name: cookie
+
+  # ── ALB Associations ───────────────────────────────────────────────────────
+  BackendALBAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: WebACL
+    Properties:
+      ResourceArn: !Ref BackendALBArn
+      WebACLArn:   !GetAtt WebACL.Arn
+
+  FrontendALBAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    DependsOn: WebACL
+    Properties:
+      ResourceArn: !Ref FrontendALBArn
+      WebACLArn:   !GetAtt WebACL.Arn
+
+
+Outputs:
+  WebACLArn:
+    Value: !GetAtt WebACL.Arn
+
+  WebACLId:
+    Value: !Ref WebACL
+
+  WafLogGroupName:
+    Value: !Ref WafLogGroup
+    Description: CloudWatch log group receiving WAF logs

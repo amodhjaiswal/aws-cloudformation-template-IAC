@@ -1,0 +1,255 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  CloudFront WAF Web ACL (Scope: CLOUDFRONT, must be deployed in us-east-1).
+  Identical rule set to the regional WAF. Associated with the media and
+  admin-frontend CloudFront distributions.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  RateLimit:
+    Type: Number
+    Default: 2000
+
+  WhitelistIPs:
+    Type: String
+    Default: "127.0.0.1/32"
+
+  BlacklistIPs:
+    Type: String
+    Default: "192.0.2.0/32"
+
+  BlockedCountries:
+    Type: String
+    Default: "NONE"
+
+  WafLogsRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 180, 365]
+
+Conditions:
+  HasGeoBlock: !Not [!Equals [!Ref BlockedCountries, "NONE"]]
+
+Resources:
+
+  # ── IP Sets ────────────────────────────────────────────────────────────────
+  WhitelistIPSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name:             !Sub "${ProjectName}-${Environment}-cf-ip-whitelist"
+      Scope:            CLOUDFRONT
+      IPAddressVersion: IPV4
+      Addresses:        !Split [",", !Ref WhitelistIPs]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-cf-ip-whitelist" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  BlacklistIPSet:
+    Type: AWS::WAFv2::IPSet
+    Properties:
+      Name:             !Sub "${ProjectName}-${Environment}-cf-ip-blacklist"
+      Scope:            CLOUDFRONT
+      IPAddressVersion: IPV4
+      Addresses:        !Split [",", !Ref BlacklistIPs]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-cf-ip-blacklist" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── WAF Web ACL ────────────────────────────────────────────────────────────
+  WebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name:  !Sub "${ProjectName}-${Environment}-cf-waf"
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      Rules:
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-ip-whitelist-rule"
+          Priority: 0
+          Action:
+            Allow: {}
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt WhitelistIPSet.Arn
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-ip-whitelist-rule"
+            SampledRequestsEnabled:   true
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-ip-reputation-rule"
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesAmazonIpReputationList
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-ip-reputation-rule"
+            SampledRequestsEnabled:   true
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-anonymous-ip-rule"
+          Priority: 2
+          OverrideAction:
+            Count: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesAnonymousIpList
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-anonymous-ip-rule"
+            SampledRequestsEnabled:   true
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-known-bad-inputs-rule"
+          Priority: 3
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesKnownBadInputsRuleSet
+              VendorName: AWS
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-known-bad-inputs-rule"
+            SampledRequestsEnabled:   true
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-core-rule-set"
+          Priority: 4
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              Name:       AWSManagedRulesCommonRuleSet
+              VendorName: AWS
+              RuleActionOverrides:
+                - Name: NoUserAgent_HEADER
+                  ActionToUse:
+                    Count: {}
+                - Name: UserAgent_BadBots_HEADER
+                  ActionToUse:
+                    Count: {}
+                - Name: SizeRestrictions_QUERYSTRING
+                  ActionToUse:
+                    Count: {}
+                - Name: SizeRestrictions_BODY
+                  ActionToUse:
+                    Count: {}
+                - Name: CrossSiteScripting_BODY
+                  ActionToUse:
+                    Count: {}
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-core-rule-set"
+            SampledRequestsEnabled:   true
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-rate-limit-rule"
+          Priority: 5
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit:            !Ref RateLimit
+              AggregateKeyType: IP
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-rate-limit-rule"
+            SampledRequestsEnabled:   true
+
+        - !If
+          - HasGeoBlock
+          - Name:     !Sub "${ProjectName}-${Environment}-cf-geo-block-rule"
+            Priority: 6
+            Action:
+              Block: {}
+            Statement:
+              GeoMatchStatement:
+                CountryCodes: !Split [",", !Ref BlockedCountries]
+            VisibilityConfig:
+              CloudWatchMetricsEnabled: true
+              MetricName:               !Sub "${ProjectName}-${Environment}-cf-geo-block-rule"
+              SampledRequestsEnabled:   true
+          - !Ref AWS::NoValue
+
+        - Name:     !Sub "${ProjectName}-${Environment}-cf-ip-blacklist-rule"
+          Priority: 7
+          Action:
+            Block: {}
+          Statement:
+            IPSetReferenceStatement:
+              Arn: !GetAtt BlacklistIPSet.Arn
+          VisibilityConfig:
+            CloudWatchMetricsEnabled: true
+            MetricName:               !Sub "${ProjectName}-${Environment}-cf-ip-blacklist-rule"
+            SampledRequestsEnabled:   true
+
+      VisibilityConfig:
+        CloudWatchMetricsEnabled: true
+        MetricName:               !Sub "${ProjectName}-${Environment}-cf-waf"
+        SampledRequestsEnabled:   true
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-cf-waf" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── CloudWatch Log Group ───────────────────────────────────────────────────
+  WafLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName:    !Sub "aws-waf-logs-${ProjectName}-${Environment}-cf"
+      RetentionInDays: !Ref WafLogsRetentionDays
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  WafLogGroupPolicy:
+    Type: AWS::Logs::ResourcePolicy
+    Properties:
+      PolicyName: !Sub "${ProjectName}-${Environment}-cf-waf-log-policy"
+      PolicyDocument: !Join
+        - ""
+        - - '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"delivery.logs.amazonaws.com"},"Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:us-east-1:'
+          - !Ref AWS::AccountId
+          - ":log-group:aws-waf-logs-"
+          - !Ref ProjectName
+          - "-"
+          - !Ref Environment
+          - '-cf:*","Condition":{"StringEquals":{"aws:SourceAccount":"'
+          - !Ref AWS::AccountId
+          - '"}}}]}'
+
+  WafLoggingConfig:
+    Type: AWS::WAFv2::LoggingConfiguration
+    DependsOn: [WebACL, WafLogGroup, WafLogGroupPolicy]
+    Properties:
+      ResourceArn: !GetAtt WebACL.Arn
+      LogDestinationConfigs:
+        - !GetAtt WafLogGroup.Arn
+      RedactedFields:
+        - SingleHeader:
+            Name: authorization
+        - SingleHeader:
+            Name: cookie
+
+Outputs:
+  WebACLArn:
+    Value: !GetAtt WebACL.Arn
+
+  WebACLId:
+    Value: !Ref WebACL

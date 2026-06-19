@@ -1,0 +1,126 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Internet-facing ALB for the web-frontend ECS service.
+  HTTP-only when ACMCertArn=none; HTTPS with HTTP->HTTPS redirect otherwise.
+  Single target group routing to the web-frontend Fargate tasks.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  PublicSubnetIds:
+    Type: String
+    Description: Comma-separated public subnet IDs
+
+  ALBSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  ACMCertArn:
+    Type: String
+    Description: ACM certificate ARN. Set to "none" for HTTP only.
+
+  WebFrontendPort:
+    Type: Number
+
+  AlbLogsBucketName:
+    Type: String
+    Description: S3 bucket name for ALB access logs
+
+Conditions:
+  HasCert: !Not [!Equals [!Ref ACMCertArn, "none"]]
+
+Resources:
+
+  # ── Application Load Balancer ──────────────────────────────────────────────
+  FrontendALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name:   !Sub "${ProjectName}-${Environment}-frontend-alb"
+      Scheme: internet-facing
+      Type:   application
+      SecurityGroups: [!Ref ALBSecurityGroupId]
+      Subnets: !Split [",", !Ref PublicSubnetIds]
+      LoadBalancerAttributes:
+        - Key:   access_logs.s3.enabled
+          Value: "true"
+        - Key:   access_logs.s3.bucket
+          Value: !Ref AlbLogsBucketName
+        - Key:   access_logs.s3.prefix
+          Value: frontend
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-frontend-alb" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Target Group ──────────────────────────────────────────────────────────
+  WebFrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name:       !Sub "${ProjectName}-${Environment}-web-fe-tg"
+      VpcId:      !Ref VpcId
+      Protocol:   HTTP
+      Port:       !Ref WebFrontendPort
+      TargetType: ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPath:             /
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   5
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-web-fe-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── HTTP Listener ─────────────────────────────────────────────────────────
+  # Redirects to HTTPS when cert is present; forwards directly when HTTP-only.
+  HTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref FrontendALB
+      Protocol:        HTTP
+      Port:            80
+      DefaultActions:
+        - !If
+          - HasCert
+          - Type: redirect
+            RedirectConfig:
+              Protocol:   HTTPS
+              Port:       "443"
+              StatusCode: HTTP_301
+          - Type:           forward
+            TargetGroupArn: !Ref WebFrontendTargetGroup
+
+  # ── HTTPS Listener (conditional) ─────────────────────────────────────────
+  HTTPSListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasCert
+    Properties:
+      LoadBalancerArn: !Ref FrontendALB
+      Protocol:        HTTPS
+      Port:            443
+      SslPolicy:       ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref ACMCertArn
+      DefaultActions:
+        - Type:           forward
+          TargetGroupArn: !Ref WebFrontendTargetGroup
+
+Outputs:
+  ALBArn:
+    Value: !Ref FrontendALB
+
+  ALBDNSName:
+    Value: !GetAtt FrontendALB.DNSName
+
+  WebFrontendTargetGroupArn:
+    Value: !Ref WebFrontendTargetGroup

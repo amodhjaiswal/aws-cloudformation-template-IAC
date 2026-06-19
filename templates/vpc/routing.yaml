@@ -1,0 +1,181 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Routing layer — 2 NAT Gateways, 1 public route table, 1 private route table,
+  all subnet associations, and S3 gateway endpoint.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  InternetGatewayId:
+    Type: String
+
+  PublicSubnet1Id:
+    Type: AWS::EC2::Subnet::Id
+
+  PublicSubnet2Id:
+    Type: AWS::EC2::Subnet::Id
+
+  PublicSubnet3Id:
+    Type: AWS::EC2::Subnet::Id
+
+  PrivateSubnet1Id:
+    Type: AWS::EC2::Subnet::Id
+
+  PrivateSubnet2Id:
+    Type: AWS::EC2::Subnet::Id
+
+  PrivateSubnet3Id:
+    Type: AWS::EC2::Subnet::Id
+
+Resources:
+
+  # ── Elastic IPs for NAT Gateways ─────────────────────────────────────
+  NatEip1:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-nat-eip-1" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  NatEip2:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-nat-eip-2" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── NAT Gateways (public subnets 1 and 2) ────────────────────────────
+  NatGateway1:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEip1.AllocationId
+      SubnetId:     !Ref PublicSubnet1Id
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-nat-1" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  NatGateway2:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEip2.AllocationId
+      SubnetId:     !Ref PublicSubnet2Id
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-nat-2" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Public Route Table ────────────────────────────────────────────────
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-public-rt" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId:         !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId:            !Ref InternetGatewayId
+
+  PublicSubnet1RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PublicSubnet1Id
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PublicSubnet2Id
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet3RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PublicSubnet3Id
+      RouteTableId: !Ref PublicRouteTable
+
+  # ── Private Route Table 1 → NatGateway1 (subnets 1 & 3) ─────────────
+  PrivateRouteTable1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-private-rt-1" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  PrivateDefaultRoute1:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId:         !Ref PrivateRouteTable1
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId:         !Ref NatGateway1
+
+  PrivateSubnet1RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PrivateSubnet1Id
+      RouteTableId: !Ref PrivateRouteTable1
+
+  PrivateSubnet3RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PrivateSubnet3Id
+      RouteTableId: !Ref PrivateRouteTable1
+
+  # ── Private Route Table 2 → NatGateway2 (subnet 2) ───────────────────
+  PrivateRouteTable2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VpcId
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-private-rt-2" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  PrivateDefaultRoute2:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId:         !Ref PrivateRouteTable2
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId:         !Ref NatGateway2
+
+  PrivateSubnet2RTAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:     !Ref PrivateSubnet2Id
+      RouteTableId: !Ref PrivateRouteTable2
+
+  # ── S3 Gateway Endpoint ───────────────────────────────────────────────
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName:     !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcId:           !Ref VpcId
+      VpcEndpointType: Gateway
+      RouteTableIds:
+        - !Ref PublicRouteTable
+        - !Ref PrivateRouteTable1
+        - !Ref PrivateRouteTable2
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-s3-endpoint" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }

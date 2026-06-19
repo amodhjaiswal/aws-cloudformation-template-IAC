@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Frontend ALB sub-master — security groups and internet-facing ALB for the
+  web-frontend ECS service. HTTP-only when ACMCertArn=none; HTTPS with
+  HTTP->HTTPS redirect otherwise. Outputs target group ARN and app SG ID.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  PublicSubnetIds:
+    Type: String
+    Description: Comma-separated public subnet IDs
+
+  ACMCertArn:
+    Type: String
+    Description: ACM certificate ARN for the frontend ALB. Set to "none" for HTTP only.
+
+  WebFrontendPort:
+    Type: Number
+
+  AlbLogsBucketName:
+    Type: String
+    Description: S3 bucket name for ALB access logs
+
+Resources:
+
+  # ── Security Groups ────────────────────────────────────────────────────────
+  SecurityGroupsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./security-groups.yaml
+      Parameters:
+        Environment:      !Ref Environment
+        ProjectName:      !Ref ProjectName
+        VpcId:            !Ref VpcId
+        WebFrontendPort:  !Ref WebFrontendPort
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── ALB + Target Group + Listener ─────────────────────────────────────────
+  ALBStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SecurityGroupsStack
+    Properties:
+      TemplateURL: ./alb.yaml
+      Parameters:
+        Environment:        !Ref Environment
+        ProjectName:        !Ref ProjectName
+        VpcId:              !Ref VpcId
+        PublicSubnetIds:    !Ref PublicSubnetIds
+        ALBSecurityGroupId: !GetAtt SecurityGroupsStack.Outputs.FrontendALBSecurityGroupId
+        ACMCertArn:         !Ref ACMCertArn
+        WebFrontendPort:    !Ref WebFrontendPort
+        AlbLogsBucketName:  !Ref AlbLogsBucketName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  ALBArn:
+    Value: !GetAtt ALBStack.Outputs.ALBArn
+
+  ALBDNSName:
+    Value: !GetAtt ALBStack.Outputs.ALBDNSName
+
+  WebFrontendTargetGroupArn:
+    Value: !GetAtt ALBStack.Outputs.WebFrontendTargetGroupArn
+
+  FrontendAppSecurityGroupId:
+    Value: !GetAtt SecurityGroupsStack.Outputs.FrontendAppSecurityGroupId

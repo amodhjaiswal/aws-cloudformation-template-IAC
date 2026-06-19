@@ -1,0 +1,140 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ECS Cluster with Container Insights enabled.
+  Shared TaskExecutionRole used by all service task definitions to pull images
+  and write logs. Each service gets its own TaskRole for least-privilege access.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+Resources:
+
+  # ── ECS Cluster ───────────────────────────────────────────────────────────
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub "${ProjectName}-${Environment}"
+      ClusterSettings:
+        - Name:  containerInsights
+          Value: enabled
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Shared Task Role (used by all service containers) ────────────────────
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-ecs-task-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-${Environment}-ecs-task-policy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              # S3 — media bucket read/write/delete (app uploads and serves media)
+              - Sid: MediaBucketAccess
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                  - s3:GetObjectAcl
+                  - s3:GetBucketLocation
+                Resource:
+                  - !Sub "arn:aws:s3:::${ProjectName}-${Environment}-media-${AWS::AccountId}"
+                  - !Sub "arn:aws:s3:::${ProjectName}-${Environment}-media-${AWS::AccountId}/*"
+
+              # ECR — GetAuthorizationToken has no resource-level restriction
+              - Sid: ECRAuthToken
+                Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                Resource: "*"
+
+              # ECR — pull images scoped to this project's repositories only
+              - Sid: ECRRepoAccess
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                  - ecr:DescribeImages
+                  - ecr:DescribeRepositories
+                Resource: !Sub "arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ProjectName}-${Environment}-*"
+
+              # Secrets Manager — read backend secrets at runtime
+              # ARN uses wildcard suffix because Secrets Manager appends a random 6-char ID
+              - Sid: SecretsAccess
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}-${Environment}-backend-secrets*"
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-ecs-task-role" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Shared Task Execution Role ─────────────────────────────────────────────
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-ecs-exec-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      # AWS managed policy covers ECR pull + CloudWatch Logs
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-${Environment}-ecs-exec-policy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Secrets Manager — allow ECS to inject secrets into task definition at startup
+              - Sid: SecretsAccess
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DescribeSecret
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ProjectName}-${Environment}-backend-secrets*"
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-ecs-exec-role" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  ClusterName:
+    Value: !Ref ECSCluster
+
+  ClusterArn:
+    Value: !GetAtt ECSCluster.Arn
+
+  TaskExecutionRoleArn:
+    Value: !GetAtt TaskExecutionRole.Arn
+
+  TaskRoleArn:
+    Value: !GetAtt TaskRole.Arn

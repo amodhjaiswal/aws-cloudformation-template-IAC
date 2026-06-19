@@ -1,0 +1,85 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Bastion EC2 instance with SSM Session Manager support. No SSH port required.
+  IAM role is managed separately in ssm-role.yaml and injected via InstanceProfileName.
+  Naming convention: {ProjectName}-{Environment}-bastion
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet to place the bastion in
+
+  BastionSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  InstanceProfileName:
+    Type: String
+    Description: IAM instance profile name from ssm-role stack
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+
+  AmiId:
+    Type: String
+    Default: ""
+    Description: >
+      Specific AMI ID to use (e.g. ami-xxxxxxxxxxxxxxxxx).
+      Leave empty to auto-resolve the latest Amazon Linux 2023 AMI.
+
+Conditions:
+  IsProd:        !Equals [!Ref Environment, prod]
+  HasCustomAmi:  !Not [!Equals [!Ref AmiId, ""]]
+
+Resources:
+
+  # ── EC2 Instance ───────────────────────────────────────────────────────────
+  BastionInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !If
+        - HasCustomAmi
+        - !Ref AmiId
+        - "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType:       !Ref InstanceType
+      SubnetId:           !Ref PublicSubnetId
+      SecurityGroupIds:   [!Ref BastionSecurityGroupId]
+      IamInstanceProfile: !Ref InstanceProfileName
+      Monitoring:         !If [IsProd, true, false]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y amazon-ssm-agent
+          systemctl enable amazon-ssm-agent
+          systemctl start amazon-ssm-agent
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize:          20
+            VolumeType:          gp3
+            DeleteOnTermination: true
+            Encrypted:           true
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-bastion" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  InstanceId:
+    Value: !Ref BastionInstance
+
+  PublicIp:
+    Value: !GetAtt BastionInstance.PublicIp
+
+  PrivateIp:
+    Value: !GetAtt BastionInstance.PrivateIp

@@ -1,0 +1,57 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  IAM role and instance profile for the bastion EC2 instance.
+  Grants SSM Session Manager access (no open SSH required) and CloudWatch Logs.
+  Naming convention: {ProjectName}-{Environment}-bastion-ssm-role
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+Resources:
+
+  # ── SSM Role ───────────────────────────────────────────────────────────────
+  BastionSSMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-bastion-ssm-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-bastion-ssm-role" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Instance Profile ───────────────────────────────────────────────────────
+  BastionInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${ProjectName}-${Environment}-bastion-profile"
+      Roles:
+        - !Ref BastionSSMRole
+
+Outputs:
+  RoleArn:
+    Value: !GetAtt BastionSSMRole.Arn
+
+  RoleName:
+    Value: !Ref BastionSSMRole
+
+  InstanceProfileName:
+    Value: !Ref BastionInstanceProfile
+
+  InstanceProfileArn:
+    Value: !GetAtt BastionInstanceProfile.Arn

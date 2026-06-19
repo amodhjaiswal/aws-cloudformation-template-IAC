@@ -1,0 +1,244 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ECS sub-master — cluster, 5 backend microservice stacks, and the web-frontend service.
+  Backend ALB target group ARNs are injected from ecs-alb-backend.
+  Frontend target group ARN and SG are injected from ecs-alb-frontend.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  PrivateSubnetIds:
+    Type: String
+
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  ECSCpu:
+    Type: String
+
+  ECSMemory:
+    Type: String
+
+  AppDesiredCount:
+    Type: Number
+
+  # ── Service ports ─────────────────────────────────────────────────────────
+  UserPort:
+    Type: Number
+
+  AuthPort:
+    Type: Number
+
+  NotificationPort:
+    Type: Number
+
+  AnalyticsPort:
+    Type: Number
+
+  AdminPort:
+    Type: Number
+
+  WebFrontendPort:
+    Type: Number
+
+  FrontendECSCpu:
+    Type: String
+
+  FrontendECSMemory:
+    Type: String
+
+  FrontendDesiredCount:
+    Type: Number
+
+  # ── Frontend app security group (from ecs-alb-frontend stack) ────────────
+  FrontendAppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  # ── Target group ARNs (from ecs-alb-backend stack) ────────────────────────
+  UserTargetGroupArn:
+    Type: String
+
+  AuthTargetGroupArn:
+    Type: String
+
+  NotificationTargetGroupArn:
+    Type: String
+
+  AnalyticsTargetGroupArn:
+    Type: String
+
+  AdminTargetGroupArn:
+    Type: String
+
+  WebFrontendTargetGroupArn:
+    Type: String
+
+Resources:
+
+  # ── Cluster ───────────────────────────────────────────────────────────────
+  ClusterStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./cluster.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── Microservices ──────────────────────────────────────────────────────────
+  UserStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/user.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref AppSecurityGroupId
+        TargetGroupArn:       !Ref UserTargetGroupArn
+        Port:                 !Ref UserPort
+        ECSCpu:               !Ref ECSCpu
+        ECSMemory:            !Ref ECSMemory
+        DesiredCount:         !Ref AppDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  AuthStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/auth.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref AppSecurityGroupId
+        TargetGroupArn:       !Ref AuthTargetGroupArn
+        Port:                 !Ref AuthPort
+        ECSCpu:               !Ref ECSCpu
+        ECSMemory:            !Ref ECSMemory
+        DesiredCount:         !Ref AppDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  NotificationStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/notification.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref AppSecurityGroupId
+        TargetGroupArn:       !Ref NotificationTargetGroupArn
+        Port:                 !Ref NotificationPort
+        ECSCpu:               !Ref ECSCpu
+        ECSMemory:            !Ref ECSMemory
+        DesiredCount:         !Ref AppDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  AnalyticsStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/analytics.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref AppSecurityGroupId
+        TargetGroupArn:       !Ref AnalyticsTargetGroupArn
+        Port:                 !Ref AnalyticsPort
+        ECSCpu:               !Ref ECSCpu
+        ECSMemory:            !Ref ECSMemory
+        DesiredCount:         !Ref AppDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  AdminStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/admin.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref AppSecurityGroupId
+        TargetGroupArn:       !Ref AdminTargetGroupArn
+        Port:                 !Ref AdminPort
+        ECSCpu:               !Ref ECSCpu
+        ECSMemory:            !Ref ECSMemory
+        DesiredCount:         !Ref AppDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── Web Frontend service ──────────────────────────────────────────────────
+  WebFrontendStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ClusterStack
+    Properties:
+      TemplateURL: ./services/web-frontend.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        ClusterName:          !GetAtt ClusterStack.Outputs.ClusterName
+        TaskExecutionRoleArn: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+        TaskRoleArn:          !GetAtt ClusterStack.Outputs.TaskRoleArn
+        PrivateSubnetIds:     !Ref PrivateSubnetIds
+        AppSecurityGroupId:   !Ref FrontendAppSecurityGroupId
+        TargetGroupArn:       !Ref WebFrontendTargetGroupArn
+        Port:                 !Ref WebFrontendPort
+        ECSCpu:               !Ref FrontendECSCpu
+        ECSMemory:            !Ref FrontendECSMemory
+        DesiredCount:         !Ref FrontendDesiredCount
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  ECSClusterName:
+    Value: !GetAtt ClusterStack.Outputs.ClusterName
+
+  TaskExecutionRoleArn:
+    Value: !GetAtt ClusterStack.Outputs.TaskExecutionRoleArn
+
+  TaskRoleArn:
+    Value: !GetAtt ClusterStack.Outputs.TaskRoleArn

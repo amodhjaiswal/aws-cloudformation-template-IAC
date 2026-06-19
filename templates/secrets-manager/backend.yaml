@@ -1,0 +1,41 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Secrets Manager secrets for backend services.
+  Naming convention: {ProjectName}-{Environment}-backend-secrets
+  Update real values via AWS Console or CLI after first deploy.
+  DeletionPolicy:Delete ensures secrets are cleaned up on stack teardown.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+Resources:
+
+  # ── Backend Secrets ────────────────────────────────────────────────────────
+  BackendSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name:        !Sub "${ProjectName}-${Environment}-backend-secrets"
+      Description: !Sub "Backend secrets for ${ProjectName} ${Environment}"
+      SecretString: |
+        {
+          "PLACEHOLDER_KEY": "PLACEHOLDER_VALUE"
+        }
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-backend-secrets" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  BackendSecretArn:
+    Value: !Ref BackendSecret
+
+  BackendSecretName:
+    Value: !Sub "${ProjectName}-${Environment}-backend-secrets"

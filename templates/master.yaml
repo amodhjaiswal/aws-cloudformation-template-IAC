@@ -1,0 +1,402 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Master stack — orchestrates VPC → ALB+SecurityGroups → ECS → ElastiCache.
+  All values injected from config.env via deploy.sh. No hardcoded config here.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  TemplateBucketName:
+    Type: String
+
+  TemplateVersion:
+    Type: String
+
+  # ── Network ──────────────────────────────────────────────────────────────
+  VpcCidr:
+    Type: String
+
+  # ── TLS certificates ─────────────────────────────────────────────────────
+  # CloudFront requires a certificate in us-east-1 regardless of deploy region
+  ACMCertFrontend:
+    Type: String
+    Description: ACM certificate ARN for CloudFront (must be in us-east-1). Set to "none" for HTTP only.
+
+  # ALB certificate must be in the same region as the ALB
+  ACMCertBackend:
+    Type: String
+    Description: ACM certificate ARN for the backend ALB (same region as ALB). Set to "none" for HTTP only.
+
+  # ── Compute ──────────────────────────────────────────────────────────────
+  AppDesiredCount:
+    Type: Number
+
+  ECSCpu:
+    Type: String
+
+  ECSMemory:
+    Type: String
+
+  # ── Frontend compute (web-frontend ECS service) ───────────────────────────
+  FrontendECSCpu:
+    Type: String
+
+  FrontendECSMemory:
+    Type: String
+
+  FrontendDesiredCount:
+    Type: Number
+
+  # ── Service ports ─────────────────────────────────────────────────────────
+  UserPort:
+    Type: Number
+
+  AuthPort:
+    Type: Number
+
+  NotificationPort:
+    Type: Number
+
+  AnalyticsPort:
+    Type: Number
+
+  AdminPort:
+    Type: Number
+
+  WebFrontendPort:
+    Type: Number
+
+  DomainName:
+    Type: String
+
+  # ── ElastiCache ──────────────────────────────────────────────────────────
+  RedisNodeType:
+    Type: String
+
+  RedisNumNodes:
+    Type: String
+
+  # ── Bastion ───────────────────────────────────────────────────────────────
+  BastionEnabled:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+    Description: Set to "false" to skip bastion host creation entirely
+
+  BastionInstanceType:
+    Type: String
+    Default: t3.micro
+
+  BastionAmiId:
+    Type: String
+    Default: ""
+    Description: Specific AMI ID for the bastion. Leave empty for latest Amazon Linux 2023.
+
+  # ── WAF ───────────────────────────────────────────────────────────────────
+  WafRateLimit:
+    Type: Number
+    Default: 2000
+    Description: Max requests per 5 minutes per IP before WAF blocks
+
+  WafWhitelistIPs:
+    Type: String
+    Default: "127.0.0.1/32"
+    Description: Comma-separated IPv4 CIDRs to always allow
+
+  WafBlacklistIPs:
+    Type: String
+    Default: "192.0.2.0/32"
+    Description: Comma-separated IPv4 CIDRs to always block
+
+  WafBlockedCountries:
+    Type: String
+    Default: "NONE"
+    Description: Comma-separated ISO country codes to block (e.g. KP,IR). NONE to disable.
+
+  WafLogsRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 180, 365]
+
+  CfWafWebAclArn:
+    Type: String
+    Default: ""
+    Description: ARN of the CLOUDFRONT-scope WAF WebACL (deployed to us-east-1 before this stack).
+
+Conditions:
+  CreateBastion: !Equals [!Ref BastionEnabled, "true"]
+
+Resources:
+
+  # ── 0. Logging (VPC flow logs + ALB access logs buckets) ─────────────────
+  LoggingStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./logging/logging.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 1. Secrets Manager ────────────────────────────────────────────────────
+  SecretsStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./secrets-manager/backend.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 2. ECR Repositories ───────────────────────────────────────────────────
+  ECRStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./ecr/ecr.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 3. Network (VPC, subnets, NAT) ───────────────────────────────────────
+  NetworkStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./vpc/vpc.yaml
+      Parameters:
+        Environment:       !Ref Environment
+        ProjectName:       !Ref ProjectName
+        VpcCidr:           !Ref VpcCidr
+        FlowLogsBucketArn: !GetAtt LoggingStack.Outputs.VpcFlowLogsBucketArn
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 4. Security Groups + ALB ──────────────────────────────────────────────
+  ALBBackendStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: NetworkStack
+    Properties:
+      TemplateURL: ./ecs-alb-backend/ecs-alb-backend.yaml
+      Parameters:
+        Environment:       !Ref Environment
+        ProjectName:       !Ref ProjectName
+        VpcId:             !GetAtt NetworkStack.Outputs.VpcId
+        PublicSubnetIds:   !GetAtt NetworkStack.Outputs.PublicSubnetIds
+        ACMCertArn:        !Ref ACMCertBackend
+        UserPort:          !Ref UserPort
+        AuthPort:          !Ref AuthPort
+        NotificationPort:  !Ref NotificationPort
+        AnalyticsPort:     !Ref AnalyticsPort
+        AdminPort:         !Ref AdminPort
+        AlbLogsBucketName: !GetAtt LoggingStack.Outputs.AlbLogsBucketName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 5a. Frontend ALB + Security Groups ───────────────────────────────────
+  FrontendALBStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: NetworkStack
+    Properties:
+      TemplateURL: ./ecs-alb-frontend/ecs-alb-frontend.yaml
+      Parameters:
+        Environment:       !Ref Environment
+        ProjectName:       !Ref ProjectName
+        VpcId:             !GetAtt NetworkStack.Outputs.VpcId
+        PublicSubnetIds:   !GetAtt NetworkStack.Outputs.PublicSubnetIds
+        ACMCertArn:        !Ref ACMCertBackend
+        WebFrontendPort:   !Ref WebFrontendPort
+        AlbLogsBucketName: !GetAtt LoggingStack.Outputs.AlbLogsBucketName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 5. ECS Cluster + Microservices ────────────────────────────────────────
+  ComputeStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: [ALBBackendStack, FrontendALBStack]
+    Properties:
+      TemplateURL: ./ecs/ecs.yaml
+      Parameters:
+        Environment:               !Ref Environment
+        ProjectName:               !Ref ProjectName
+        PrivateSubnetIds:          !GetAtt NetworkStack.Outputs.PrivateSubnetIds
+        AppSecurityGroupId:        !GetAtt ALBBackendStack.Outputs.AppSecurityGroupId
+        AppDesiredCount:           !Ref AppDesiredCount
+        ECSCpu:                    !Ref ECSCpu
+        ECSMemory:                 !Ref ECSMemory
+        UserPort:                  !Ref UserPort
+        AuthPort:                  !Ref AuthPort
+        NotificationPort:          !Ref NotificationPort
+        AnalyticsPort:             !Ref AnalyticsPort
+        AdminPort:                 !Ref AdminPort
+        WebFrontendPort:           !Ref WebFrontendPort
+        FrontendECSCpu:            !Ref FrontendECSCpu
+        FrontendECSMemory:         !Ref FrontendECSMemory
+        FrontendDesiredCount:      !Ref FrontendDesiredCount
+        FrontendAppSecurityGroupId: !GetAtt FrontendALBStack.Outputs.FrontendAppSecurityGroupId
+        UserTargetGroupArn:        !GetAtt ALBBackendStack.Outputs.UserTargetGroupArn
+        AuthTargetGroupArn:        !GetAtt ALBBackendStack.Outputs.AuthTargetGroupArn
+        NotificationTargetGroupArn: !GetAtt ALBBackendStack.Outputs.NotificationTargetGroupArn
+        AnalyticsTargetGroupArn:   !GetAtt ALBBackendStack.Outputs.AnalyticsTargetGroupArn
+        AdminTargetGroupArn:       !GetAtt ALBBackendStack.Outputs.AdminTargetGroupArn
+        WebFrontendTargetGroupArn: !GetAtt FrontendALBStack.Outputs.WebFrontendTargetGroupArn
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 6. Media (S3 + CloudFront) ───────────────────────────────────────────
+  MediaStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./media/media.yaml
+      Parameters:
+        Environment:    !Ref Environment
+        ProjectName:    !Ref ProjectName
+        ACMCertArn:     !Ref ACMCertFrontend
+        DomainName:     !Ref DomainName
+        CfWafWebAclArn: !Ref CfWafWebAclArn
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 7. Admin Frontend (S3 + CloudFront) ──────────────────────────────────
+  AdminFrontendStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./admin-frontend/admin-frontend.yaml
+      Parameters:
+        Environment:    !Ref Environment
+        ProjectName:    !Ref ProjectName
+        ACMCertArn:     !Ref ACMCertFrontend
+        DomainName:     !Ref DomainName
+        CfWafWebAclArn: !Ref CfWafWebAclArn
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 9. WAF Web ACL (attached to backend ALB + frontend ALB) ─────────────
+  WafStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: [ALBBackendStack, FrontendALBStack]
+    Properties:
+      TemplateURL: ./waf/waf.yaml
+      Parameters:
+        Environment:          !Ref Environment
+        ProjectName:          !Ref ProjectName
+        BackendALBArn:        !GetAtt ALBBackendStack.Outputs.ALBArn
+        FrontendALBArn:       !GetAtt FrontendALBStack.Outputs.ALBArn
+        RateLimit:            !Ref WafRateLimit
+        WhitelistIPs:         !Ref WafWhitelistIPs
+        BlacklistIPs:         !Ref WafBlacklistIPs
+        BlockedCountries:     !Ref WafBlockedCountries
+        WafLogsRetentionDays: !Ref WafLogsRetentionDays
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 8. Bastion Host (optional) ────────────────────────────────────────────
+  BastionStack:
+    Type: AWS::CloudFormation::Stack
+    Condition: CreateBastion
+    DependsOn: NetworkStack
+    Properties:
+      TemplateURL: ./bastion/bastion.yaml
+      Parameters:
+        Environment:    !Ref Environment
+        ProjectName:    !Ref ProjectName
+        VpcId:          !GetAtt NetworkStack.Outputs.VpcId
+        PublicSubnetId: !Select [0, !Split [",", !GetAtt NetworkStack.Outputs.PublicSubnetIds]]
+        InstanceType:   !Ref BastionInstanceType
+        AmiId:          !Ref BastionAmiId
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 9. ElastiCache Redis ──────────────────────────────────────────────────
+  ElastiCacheStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: NetworkStack
+    Properties:
+      TemplateURL: ./elasticache/elasticache.yaml
+      Parameters:
+        Environment:      !Ref Environment
+        ProjectName:      !Ref ProjectName
+        VpcId:            !GetAtt NetworkStack.Outputs.VpcId
+        VpcCidr:          !GetAtt NetworkStack.Outputs.VpcCidr
+        PrivateSubnetIds: !GetAtt NetworkStack.Outputs.PrivateSubnetIds
+        RedisNodeType:    !Ref RedisNodeType
+        RedisNumNodes:    !Ref RedisNumNodes
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  VpcId:
+    Value: !GetAtt NetworkStack.Outputs.VpcId
+
+  ALBDNSName:
+    Value: !GetAtt ALBBackendStack.Outputs.ALBDNSName
+    Description: Backend ALB — point your API domain CNAME here
+
+  FrontendALBDNSName:
+    Value: !GetAtt FrontendALBStack.Outputs.ALBDNSName
+    Description: Web-frontend ALB — point your web domain CNAME here
+
+  ECSClusterName:
+    Value: !GetAtt ComputeStack.Outputs.ECSClusterName
+
+  RedisEndpoint:
+    Value: !GetAtt ElastiCacheStack.Outputs.RedisEndpoint
+
+  BastionPublicIp:
+    Condition: CreateBastion
+    Value: !GetAtt BastionStack.Outputs.BastionPublicIp
+    Description: Connect via SSM Session Manager (no SSH required)
+
+  MediaBucketName:
+    Value: !GetAtt MediaStack.Outputs.BucketName
+
+  MediaCDNDomain:
+    Value: !GetAtt MediaStack.Outputs.CloudFrontDomain
+    Description: Use this as your media CDN base URL
+
+  AdminFrontendBucketName:
+    Value: !GetAtt AdminFrontendStack.Outputs.BucketName
+    Description: Upload built admin frontend assets here
+
+  AdminFrontendCDNDomain:
+    Value: !GetAtt AdminFrontendStack.Outputs.CloudFrontDomain
+    Description: Admin frontend CloudFront URL (CNAME admin.{domain} here)
+
+  AdminFrontendDistributionId:
+    Value: !GetAtt AdminFrontendStack.Outputs.DistributionId
+    Description: Invalidate this after each admin frontend deploy
+
+  MediaDistributionId:
+    Value: !GetAtt MediaStack.Outputs.DistributionId
+    Description: CloudFront distribution ID for the media CDN

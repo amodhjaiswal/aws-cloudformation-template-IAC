@@ -1,0 +1,168 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Reusable frontend service pipeline — 2 stages: Source (CodeCommit placeholder) and
+  CodeBuild (install -> build -> sync to S3 -> CloudFront invalidation).
+  Called once per frontend service by the ecs-codepipeline-frontend sub-master.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  # Short service name: admin-frontend
+  ServiceName:
+    Type: String
+
+  # S3 bucket to deploy built assets into (from infra stack output)
+  DeployBucketName:
+    Type: String
+    Description: S3 bucket created by the frontend stack — built assets are synced here
+
+  # CloudFront distribution to invalidate after deploy (from infra stack output)
+  DistributionId:
+    Type: String
+    Description: CloudFront distribution ID — cache is invalidated after every deploy
+
+  ArtifactBucketName:
+    Type: String
+    Description: Shared S3 artifact bucket (from shared stack output)
+
+  CodePipelineRoleArn:
+    Type: String
+    Description: Shared CodePipeline IAM role ARN (from shared stack output)
+
+  CodeBuildRoleArn:
+    Type: String
+    Description: Shared CodeBuild IAM role ARN (from shared stack output)
+
+  # ── Source — update manually in AWS Console after deploy ──────────────────
+  # Console: CodePipeline > pipeline > Edit > Source stage
+  PlaceholderRepoName:
+    Type: String
+    Default: "placeholder-repo"
+
+  Branch:
+    Type: String
+    Default: main
+
+Resources:
+
+  # ── CodeBuild Project ─────────────────────────────────────────────────────
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-${ServiceName}-build"
+      Description: !Sub "Builds ${ServiceName} and syncs output to S3"
+      ServiceRole: !Ref CodeBuildRoleArn
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - Name: DEPLOY_BUCKET
+            Value: !Ref DeployBucketName
+          - Name: DISTRIBUTION_ID
+            Value: !Ref DistributionId
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+          - Name: VITE_API_BASE_URL
+            Value: ""
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            install:
+              runtime-versions:
+                nodejs: 20
+              commands:
+                - echo "==> Installing dependencies..."
+                - npm install
+            build:
+              commands:
+                - echo "==> Writing .env file..."
+                - echo "VITE_API_BASE_URL=$VITE_API_BASE_URL" > .env
+                - echo "==> Building frontend..."
+                - npm run build
+            post_build:
+              commands:
+                - echo "==> Syncing build output to s3://$DEPLOY_BUCKET ..."
+                - aws s3 sync ./dist s3://$DEPLOY_BUCKET --delete
+                - echo "==> Invalidating CloudFront cache..."
+                - aws cloudfront create-invalidation --distribution-id $DISTRIBUTION_ID --paths "/*"
+                - echo "==> Deploy complete."
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Sub "/aws/codebuild/${ProjectName}-${Environment}-${ServiceName}"
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-${ServiceName}-build" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── CodePipeline ──────────────────────────────────────────────────────────
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-${ServiceName}-pipeline"
+      RoleArn: !Ref CodePipelineRoleArn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref ArtifactBucketName
+      Stages:
+
+        # Stage 1 — Source: placeholder CodeCommit repo.
+        # Edit in console to switch to GitLab / GitHub / Bitbucket.
+        - Name: Source
+          Actions:
+            - Name: Source
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeCommit
+                Version: "1"
+              Configuration:
+                RepositoryName:       !Ref PlaceholderRepoName
+                BranchName:           !Ref Branch
+                PollForSourceChanges: "false"
+              OutputArtifacts:
+                - Name: SourceOutput
+              RunOrder: 1
+
+        # Stage 2 — Build: npm install -> build -> s3 sync -> CF invalidation
+        - Name: Build
+          Actions:
+            - Name: BuildAndDeploy
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref BuildProject
+              InputArtifacts:
+                - Name: SourceOutput
+              RunOrder: 1
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-${ServiceName}-pipeline" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  PipelineName:
+    Value: !Ref Pipeline
+
+  PipelineArn:
+    Value: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}"
+
+  BuildProjectName:
+    Value: !Ref BuildProject

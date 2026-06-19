@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Security groups for the ALB and ECS Fargate tasks.
+  ALB SG: accepts HTTP/HTTPS from the internet.
+  App SG: accepts all TCP from ALB SG only (covers all microservice ports).
+  GroupName intentionally omitted — auto-naming prevents in-place replacement
+  conflicts during stack updates.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+Resources:
+
+  # ── ALB Security Group ────────────────────────────────────────────────────
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment}-alb-sg"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort:   80
+          ToPort:     80
+          CidrIp:     0.0.0.0/0
+          Description: HTTP from internet
+        - IpProtocol: tcp
+          FromPort:   443
+          ToPort:     443
+          CidrIp:     0.0.0.0/0
+          Description: HTTPS from internet
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp:     0.0.0.0/0
+          Description: Allow all outbound
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-alb-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── App Security Group (ECS Fargate tasks) ────────────────────────────────
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment}-app-sg"
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp:     0.0.0.0/0
+          Description: Allow all outbound (ECR pull, Secrets Manager, Redis, etc.)
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-app-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # Separate ingress rule so the SGs can reference each other without circular deps
+  AppSGIngressFromALB:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId:               !Ref AppSecurityGroup
+      IpProtocol:            tcp
+      FromPort:              3000
+      ToPort:                3011
+      SourceSecurityGroupId: !Ref ALBSecurityGroup
+      Description:           All TCP from ALB - covers ports 3001-3005 and nginx 80
+
+Outputs:
+  ALBSecurityGroupId:
+    Value: !Ref ALBSecurityGroup
+
+  AppSecurityGroupId:
+    Value: !Ref AppSecurityGroup

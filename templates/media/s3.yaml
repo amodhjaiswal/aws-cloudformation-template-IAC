@@ -1,0 +1,70 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Private S3 bucket for media storage with CORS policy and server-side encryption.
+  Bucket policy granting CloudFront OAC access is managed in the media sub-master.
+  Naming convention: {ProjectName}-{Environment}-media-{AccountId}
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+Resources:
+
+  # ── Media Bucket ───────────────────────────────────────────────────────────
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-media-${AWS::AccountId}"
+
+      # ── Block all public access ──────────────────────────────────────────
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls:       true
+        BlockPublicPolicy:     true
+        IgnorePublicAcls:      true
+        RestrictPublicBuckets: true
+
+      # ── Server-side encryption ───────────────────────────────────────────
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+      # ── CORS ─────────────────────────────────────────────────────────────
+      CorsConfiguration:
+        CorsRules:
+          - Id:             AllowWebAccess
+            AllowedHeaders: ["*"]
+            AllowedMethods: [GET, PUT, POST, DELETE, HEAD]
+            AllowedOrigins: ["*"]
+            ExposedHeaders:
+              - ETag
+              - x-amz-request-id
+            MaxAge: 3600
+
+      # ── Lifecycle ────────────────────────────────────────────────────────
+      LifecycleConfiguration:
+        Rules:
+          - Id:     DeleteIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-media" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  BucketName:
+    Value: !Ref MediaBucket
+
+  BucketArn:
+    Value: !GetAtt MediaBucket.Arn
+
+  BucketRegionalDomainName:
+    Value: !GetAtt MediaBucket.RegionalDomainName

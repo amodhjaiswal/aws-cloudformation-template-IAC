@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Security groups for the frontend ALB and ECS tasks.
+  ALB SG: inbound HTTP 80 and HTTPS 443 from internet.
+  App SG: inbound from ALB SG on WebFrontendPort only.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  WebFrontendPort:
+    Type: Number
+
+Resources:
+
+  # ── Frontend ALB Security Group ────────────────────────────────────────────
+  FrontendALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment} frontend ALB"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort:   80
+          ToPort:     80
+          CidrIp:     "0.0.0.0/0"
+          Description: HTTP from internet
+        - IpProtocol: tcp
+          FromPort:   443
+          ToPort:     443
+          CidrIp:     "0.0.0.0/0"
+          Description: HTTPS from internet
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          FromPort:   -1
+          ToPort:     -1
+          CidrIp:     "0.0.0.0/0"
+          Description: Allow all outbound
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-frontend-alb-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Frontend App Security Group (ECS tasks) ────────────────────────────────
+  FrontendAppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment} frontend ECS tasks"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort:   !Ref WebFrontendPort
+          ToPort:     !Ref WebFrontendPort
+          SourceSecurityGroupId: !Ref FrontendALBSecurityGroup
+          Description: TCP from frontend ALB - covers web-frontend port 3000
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          FromPort:   -1
+          ToPort:     -1
+          CidrIp:     "0.0.0.0/0"
+          Description: Allow all outbound
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-frontend-app-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  FrontendALBSecurityGroupId:
+    Value: !Ref FrontendALBSecurityGroup
+
+  FrontendAppSecurityGroupId:
+    Value: !Ref FrontendAppSecurityGroup

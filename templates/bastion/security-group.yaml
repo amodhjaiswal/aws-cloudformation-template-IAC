@@ -1,0 +1,41 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Bastion host security group.
+  No inbound ports — access via SSM Session Manager only (no SSH required).
+  Outbound: all traffic (required for SSM agent to reach AWS endpoints).
+  Naming convention: {ProjectName}-{Environment}-bastion-sg
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+Resources:
+
+  # ── Bastion Security Group ─────────────────────────────────────────────────
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ProjectName}-${Environment} bastion host - SSM only"
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          FromPort:   -1
+          ToPort:     -1
+          CidrIp:     "0.0.0.0/0"
+          Description: Allow all outbound for SSM agent
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-bastion-sg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  BastionSecurityGroupId:
+    Value: !Ref BastionSecurityGroup

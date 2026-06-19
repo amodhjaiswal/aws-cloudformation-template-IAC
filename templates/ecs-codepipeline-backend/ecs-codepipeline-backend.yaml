@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Backend CodePipeline sub-master — one shared S3 bucket + IAM roles, then one pipeline
+  per backend ECS service (user, auth, notification, analytics, admin).
+  Each pipeline: CodeCommit placeholder source -> CodeBuild (Docker + ECR push) -> ECS rolling deploy.
+  After deploying, edit each pipeline's Source stage in the AWS Console to point to your real repo.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  ECSClusterName:
+    Type: String
+    Description: ECS cluster name from the main infra stack
+
+  GitLabBranch:
+    Type: String
+    Default: main
+
+Resources:
+
+  # ── 1. Shared resources — artifact bucket + roles ─────────────────────────
+  SharedStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./shared.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 2. User service pipeline ──────────────────────────────────────────────
+  UserPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         user
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 3. Auth service pipeline ──────────────────────────────────────────────
+  AuthPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         auth
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 4. Notification service pipeline ─────────────────────────────────────
+  NotificationPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         notification
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 5. Analytics service pipeline ────────────────────────────────────────
+  AnalyticsPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         analytics
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 6. Admin service pipeline ─────────────────────────────────────────────
+  AdminPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         admin
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 7. Web-frontend service pipeline ─────────────────────────────────────
+  WebFrontendPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./web-frontend-pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ECSClusterName:      !Ref ECSClusterName
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        GitLabBranch:        !Ref GitLabBranch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  ArtifactBucketName:
+    Value: !GetAtt SharedStack.Outputs.ArtifactBucketName
+    Description: Shared S3 artifact bucket for all backend pipelines
+
+  UserPipelineName:
+    Value: !GetAtt UserPipeline.Outputs.PipelineName
+
+  AuthPipelineName:
+    Value: !GetAtt AuthPipeline.Outputs.PipelineName
+
+  NotificationPipelineName:
+    Value: !GetAtt NotificationPipeline.Outputs.PipelineName
+
+  AnalyticsPipelineName:
+    Value: !GetAtt AnalyticsPipeline.Outputs.PipelineName
+
+  AdminPipelineName:
+    Value: !GetAtt AdminPipeline.Outputs.PipelineName
+
+  WebFrontendPipelineName:
+    Value: !GetAtt WebFrontendPipeline.Outputs.PipelineName

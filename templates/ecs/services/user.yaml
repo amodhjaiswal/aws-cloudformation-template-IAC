@@ -1,0 +1,163 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  User microservice — task definition, ECS Fargate service, and auto-scaling.
+  Log group: /ecs/{project}-{env}/user
+  Naming convention: {ProjectName}-{Environment}-user-*
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  ClusterName:
+    Type: String
+
+  TaskExecutionRoleArn:
+    Type: String
+
+  TaskRoleArn:
+    Type: String
+
+  PrivateSubnetIds:
+    Type: String
+
+  AppSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  TargetGroupArn:
+    Type: String
+
+  Port:
+    Type: Number
+
+  ECSCpu:
+    Type: String
+
+  ECSMemory:
+    Type: String
+
+  DesiredCount:
+    Type: Number
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+Resources:
+
+  # ── CloudWatch Log Group ───────────────────────────────────────────────────
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:    !Sub "/ecs/${ProjectName}-${Environment}/user"
+      RetentionInDays: !If [IsProd, 90, 14]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-user-logs" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Task Definition ────────────────────────────────────────────────────────
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    DependsOn: LogGroup
+    Properties:
+      Family:                  !Sub "${ProjectName}-${Environment}-user"
+      NetworkMode:             awsvpc
+      RequiresCompatibilities: [FARGATE]
+      Cpu:                     !Ref ECSCpu
+      Memory:                  !Ref ECSMemory
+      ExecutionRoleArn:        !Ref TaskExecutionRoleArn
+      TaskRoleArn:             !Ref TaskRoleArn
+      ContainerDefinitions:
+        - Name:                   user
+          Image:                  !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-${Environment}-user:latest"
+          Essential:              true
+          ReadonlyRootFilesystem: false
+          PortMappings:
+            - ContainerPort: !Ref Port
+              Protocol:      tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group:           !Ref LogGroup
+              awslogs-region:          !Ref AWS::Region
+              awslogs-stream-prefix:   user
+              awslogs-datetime-format: "%Y-%m-%dT%H:%M:%S"
+          Environment: []
+
+  # ── ECS Service ────────────────────────────────────────────────────────────
+  ECSService:
+    Type: AWS::ECS::Service
+    Properties:
+      ServiceName:                !Sub "${ProjectName}-${Environment}-user"
+      Cluster:                    !Ref ClusterName
+      TaskDefinition:             !Ref TaskDefinition
+      DesiredCount:               !Ref DesiredCount
+      LaunchType:                 FARGATE
+      PlatformVersion:            LATEST
+      HealthCheckGracePeriodSeconds: 60
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          Subnets:        !Split [",", !Ref PrivateSubnetIds]
+          SecurityGroups: [!Ref AppSecurityGroupId]
+          AssignPublicIp: DISABLED
+      LoadBalancers:
+        - ContainerName:  user
+          ContainerPort:  !Ref Port
+          TargetGroupArn: !Ref TargetGroupArn
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker:
+          Enable:   true
+          Rollback: true
+        MaximumPercent:        200
+        MinimumHealthyPercent: !If [IsProd, 100, 50]
+      EnableExecuteCommand: !If [IsProd, false, true]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-user" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Auto Scaling ───────────────────────────────────────────────────────────
+  ScalingTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    DependsOn: ECSService
+    Properties:
+      MinCapacity:       !Ref DesiredCount
+      MaxCapacity:       10
+      ResourceId:        !Sub "service/${ClusterName}/${ProjectName}-${Environment}-user"
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace:  ecs
+
+  CPUScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName:      !Sub "${ProjectName}-${Environment}-user-cpu-scaling"
+      PolicyType:      TargetTrackingScaling
+      ScalingTargetId: !Ref ScalingTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+        TargetValue:      70.0
+        ScaleInCooldown:  300
+        ScaleOutCooldown: 60
+
+  MemoryScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName:      !Sub "${ProjectName}-${Environment}-user-memory-scaling"
+      PolicyType:      TargetTrackingScaling
+      ScalingTargetId: !Ref ScalingTarget
+      TargetTrackingScalingPolicyConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageMemoryUtilization
+        TargetValue:      75.0
+        ScaleInCooldown:  300
+        ScaleOutCooldown: 60
+
+Outputs:
+  ServiceName:
+    Value: !GetAtt ECSService.Name

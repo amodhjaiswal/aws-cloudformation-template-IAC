@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  VPC Flow Logs — delivers ALL traffic to the centralised S3 log bucket.
+  No IAM role needed; S3 delivery uses the bucket policy on the target bucket.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  FlowLogsBucketArn:
+    Type: String
+    Description: ARN of the S3 bucket that receives VPC flow logs
+
+Resources:
+
+  FlowLog:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId:         !Ref VpcId
+      ResourceType:       VPC
+      TrafficType:        ALL
+      LogDestinationType: s3
+      LogDestination:     !Ref FlowLogsBucketArn
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-vpc-flow-log" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }

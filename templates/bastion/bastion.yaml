@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Bastion sub-master — SSM role, security group, and EC2 instance.
+  Access via SSM Session Manager only — no SSH port, no key pair required.
+  Deploy order: SSMRoleStack + SecurityGroupStack → EC2Stack.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  PublicSubnetId:
+    Type: AWS::EC2::Subnet::Id
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+
+  AmiId:
+    Type: String
+    Default: ""
+    Description: Specific AMI ID, or leave empty for latest Amazon Linux 2023
+
+Resources:
+
+  # ── SSM Role ───────────────────────────────────────────────────────────────
+  SSMRoleStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./ssm-role.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── Security Group ─────────────────────────────────────────────────────────
+  SecurityGroupStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./security-group.yaml
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+        VpcId:       !Ref VpcId
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── EC2 Instance ───────────────────────────────────────────────────────────
+  EC2Stack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: [SSMRoleStack, SecurityGroupStack]
+    Properties:
+      TemplateURL: ./ec2.yaml
+      Parameters:
+        Environment:            !Ref Environment
+        ProjectName:            !Ref ProjectName
+        PublicSubnetId:         !Ref PublicSubnetId
+        BastionSecurityGroupId: !GetAtt SecurityGroupStack.Outputs.BastionSecurityGroupId
+        InstanceProfileName:    !GetAtt SSMRoleStack.Outputs.InstanceProfileName
+        InstanceType:           !Ref InstanceType
+        AmiId:                  !Ref AmiId
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  BastionPublicIp:
+    Value: !GetAtt EC2Stack.Outputs.PublicIp
+
+  BastionInstanceId:
+    Value: !GetAtt EC2Stack.Outputs.InstanceId
+
+  BastionPrivateIp:
+    Value: !GetAtt EC2Stack.Outputs.PrivateIp
+
+  BastionSecurityGroupId:
+    Value: !GetAtt SecurityGroupStack.Outputs.BastionSecurityGroupId

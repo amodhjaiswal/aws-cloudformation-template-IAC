@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Web-frontend ECS pipeline — CodeCommit placeholder source -> CodeBuild
+  (writes env file, Docker build + ECR push) -> ECS rolling deploy.
+  4 env vars (NEXT_PUBLIC_API_URL, NEXT_PUBLIC_BUCKET_URL,
+  USER_RSA_PRIVATE_KEY, NEXT_PUBLIC_USER_RSA_PUBLIC_KEY) are seeded empty
+  and must be set manually in the AWS Console after first deploy.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  ECSClusterName:
+    Type: String
+
+  ArtifactBucketName:
+    Type: String
+
+  CodePipelineRoleArn:
+    Type: String
+
+  CodeBuildRoleArn:
+    Type: String
+
+  PlaceholderRepoName:
+    Type: String
+    Default: "placeholder-repo"
+
+  GitLabBranch:
+    Type: String
+    Default: main
+
+Resources:
+
+  # ── CodeBuild Project ─────────────────────────────────────────────────────
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-web-frontend-build"
+      Description: !Sub "Builds and pushes web-frontend Docker image to ECR"
+      ServiceRole: !Ref CodeBuildRoleArn
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+          - Name: AWS_ACCOUNT_ID
+            Value: !Ref AWS::AccountId
+          - Name: ECR_REPO_URI
+            Value: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-${Environment}-web-frontend"
+          - Name: CONTAINER_NAME
+            Value: web-frontend
+          - Name: IMAGE_TAG
+            Value: latest
+          - Name: NODE_ENV
+            Value: !Ref Environment
+          - Name: NEXT_PUBLIC_API_URL
+            Value: ""
+          - Name: NEXT_PUBLIC_BUCKET_URL
+            Value: ""
+          - Name: USER_RSA_PRIVATE_KEY
+            Value: ""
+          - Name: NEXT_PUBLIC_USER_RSA_PUBLIC_KEY
+            Value: ""
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - echo "==> Logging in to Amazon ECR..."
+                - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ECR_REPO_URI
+                - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-7)
+                - echo "Image tag -> $IMAGE_TAG"
+                - echo "==> Writing env file..."
+                - echo "NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL" > env
+                - echo "NEXT_PUBLIC_BUCKET_URL=$NEXT_PUBLIC_BUCKET_URL" >> env
+                - printf "USER_RSA_PRIVATE_KEY=%s\n" "$USER_RSA_PRIVATE_KEY" >> env
+                - echo "NEXT_PUBLIC_USER_RSA_PUBLIC_KEY=$NEXT_PUBLIC_USER_RSA_PUBLIC_KEY" >> env
+            build:
+              commands:
+                - echo "==> Building Docker image..."
+                - docker build
+                    -t $ECR_REPO_URI:$IMAGE_TAG
+                    -t $ECR_REPO_URI:latest
+                    --build-arg NODE_ENV=$NODE_ENV
+                    .
+            post_build:
+              commands:
+                - echo "==> Pushing Docker image..."
+                - docker push $ECR_REPO_URI:$IMAGE_TAG
+                - docker push $ECR_REPO_URI:latest
+                - echo "==> Writing imagedefinitions.json..."
+                - printf '[{"name":"%s","imageUri":"%s"}]' $CONTAINER_NAME $ECR_REPO_URI:$IMAGE_TAG > imagedefinitions.json
+                - cat imagedefinitions.json
+          artifacts:
+            files:
+              - imagedefinitions.json
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Sub "/aws/codebuild/${ProjectName}-${Environment}-web-frontend"
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-web-frontend-build" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── CodePipeline ──────────────────────────────────────────────────────────
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-web-frontend-pipeline"
+      RoleArn: !Ref CodePipelineRoleArn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref ArtifactBucketName
+      Stages:
+
+        - Name: Source
+          Actions:
+            - Name: Source
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeCommit
+                Version: "1"
+              Configuration:
+                RepositoryName:       !Ref PlaceholderRepoName
+                BranchName:           !Ref GitLabBranch
+                PollForSourceChanges: "false"
+              OutputArtifacts:
+                - Name: SourceOutput
+              RunOrder: 1
+
+        - Name: Build
+          Actions:
+            - Name: BuildAndPush
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref BuildProject
+              InputArtifacts:
+                - Name: SourceOutput
+              OutputArtifacts:
+                - Name: BuildOutput
+              RunOrder: 1
+
+        - Name: Deploy
+          Actions:
+            - Name: DeployToECS
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: ECS
+                Version: "1"
+              Configuration:
+                ClusterName: !Ref ECSClusterName
+                ServiceName: !Sub "${ProjectName}-${Environment}-web-frontend"
+                FileName:    imagedefinitions.json
+              InputArtifacts:
+                - Name: BuildOutput
+              RunOrder: 1
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-web-frontend-pipeline" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  PipelineName:
+    Value: !Ref Pipeline
+
+  PipelineArn:
+    Value: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}"
+
+  BuildProjectName:
+    Value: !Ref BuildProject

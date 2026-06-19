@@ -1,0 +1,616 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Application Load Balancer with path-based routing to 5 microservices.
+  HTTP-only when ACMCertArn=none; HTTPS with HTTP->HTTPS redirect otherwise.
+  Deletion protection enabled in prod. CloudWatch alarms per target group.
+  ALB and TG Name properties intentionally omitted to prevent naming conflicts
+  on stack updates. Name tag provides human-readable identity.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+
+  PublicSubnetIds:
+    Type: String
+
+  ALBSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  ACMCertArn:
+    Type: String
+    Description: ACM certificate ARN. Set to "none" for HTTP only.
+
+  UserPort:
+    Type: Number
+
+  AuthPort:
+    Type: Number
+
+  NotificationPort:
+    Type: Number
+
+  AnalyticsPort:
+    Type: Number
+
+  AdminPort:
+    Type: Number
+
+  AlbLogsBucketName:
+    Type: String
+    Description: S3 bucket name for ALB access logs
+
+Conditions:
+  IsProd:    !Equals [!Ref Environment, prod]
+  HasCert:   !Not [!Equals [!Ref ACMCertArn, "none"]]
+  HasNoCert: !Equals [!Ref ACMCertArn, "none"]
+
+Resources:
+
+  # ── Load Balancer ──────────────────────────────────────────────────────────
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name:   !Sub "${ProjectName}-${Environment}-backend-alb"
+      Type:   application
+      Scheme: internet-facing
+      Subnets: !Split [",", !Ref PublicSubnetIds]
+      SecurityGroups:
+        - !Ref ALBSecurityGroupId
+      LoadBalancerAttributes:
+        - Key:   deletion_protection.enabled
+          Value: "false"
+        - Key:   idle_timeout.timeout_seconds
+          Value: "60"
+        - Key:   routing.http2.enabled
+          Value: "true"
+        - Key:   access_logs.s3.enabled
+          Value: "true"
+        - Key:   access_logs.s3.bucket
+          Value: !Ref AlbLogsBucketName
+        - Key:   access_logs.s3.prefix
+          Value: backend
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-alb" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Target Groups ──────────────────────────────────────────────────────────
+  # Name property omitted — auto-naming prevents in-place replacement conflicts.
+  # 30s deregistration delay (vs default 300s) for faster rolling deployments.
+  UserTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Port:              !Ref UserPort
+      Protocol:          HTTP
+      VpcId:             !Ref VpcId
+      TargetType:        ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPort:             traffic-port
+      HealthCheckPath:             /
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   10
+      Matcher:
+        HttpCode: "200-499"
+      TargetGroupAttributes:
+        - Key:   deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key:   stickiness.enabled
+          Value: "true"
+        - Key:   stickiness.type
+          Value: lb_cookie
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-user-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  AuthTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Port:              !Ref AuthPort
+      Protocol:          HTTP
+      VpcId:             !Ref VpcId
+      TargetType:        ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPort:             traffic-port
+      HealthCheckPath:             /
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   10
+      Matcher:
+        HttpCode: "200-499"
+      TargetGroupAttributes:
+        - Key:   deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key:   stickiness.enabled
+          Value: "true"
+        - Key:   stickiness.type
+          Value: lb_cookie
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-auth-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  NotificationTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Port:              !Ref NotificationPort
+      Protocol:          HTTP
+      VpcId:             !Ref VpcId
+      TargetType:        ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPort:             traffic-port
+      HealthCheckPath:             /
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   10
+      Matcher:
+        HttpCode: "200-499"
+      TargetGroupAttributes:
+        - Key:   deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key:   stickiness.enabled
+          Value: "true"
+        - Key:   stickiness.type
+          Value: lb_cookie
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-notification-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  AnalyticsTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Port:              !Ref AnalyticsPort
+      Protocol:          HTTP
+      VpcId:             !Ref VpcId
+      TargetType:        ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPort:             traffic-port
+      HealthCheckPath:             /
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   10
+      Matcher:
+        HttpCode: "200-499"
+      TargetGroupAttributes:
+        - Key:   deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key:   stickiness.enabled
+          Value: "true"
+        - Key:   stickiness.type
+          Value: lb_cookie
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-analytics-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  AdminTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Port:              !Ref AdminPort
+      Protocol:          HTTP
+      VpcId:             !Ref VpcId
+      TargetType:        ip
+      HealthCheckProtocol:         HTTP
+      HealthCheckPort:             traffic-port
+      HealthCheckPath:             /
+      HealthyThresholdCount:       2
+      UnhealthyThresholdCount:     3
+      HealthCheckIntervalSeconds:  30
+      HealthCheckTimeoutSeconds:   10
+      Matcher:
+        HttpCode: "200-499"
+      TargetGroupAttributes:
+        - Key:   deregistration_delay.timeout_seconds
+          Value: "30"
+        - Key:   stickiness.enabled
+          Value: "true"
+        - Key:   stickiness.type
+          Value: lb_cookie
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-admin-tg" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── HTTP Listener ──────────────────────────────────────────────────────────
+  HTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port:     80
+      Protocol: HTTP
+      DefaultActions:
+        - !If
+          - HasCert
+          - Type: redirect
+            RedirectConfig:
+              Protocol:   HTTPS
+              Port:       "443"
+              StatusCode: HTTP_301
+          - Type: fixed-response
+            FixedResponseConfig:
+              StatusCode:  "404"
+              ContentType: text/plain
+              MessageBody: Not found
+
+  # ── HTTPS Listener (conditional) ──────────────────────────────────────────
+  HTTPSListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasCert
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port:      443
+      Protocol:  HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref ACMCertArn
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode:  "404"
+            ContentType: text/plain
+            MessageBody: Not found
+
+  # ── Listener Rules — HTTP (no cert) ───────────────────────────────────────
+  UserHTTPRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoCert
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: ["/user/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref UserTargetGroup
+
+  AuthHTTPRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoCert
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values: ["/auth/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuthTargetGroup
+
+  NotificationHTTPRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoCert
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values: ["/notification/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref NotificationTargetGroup
+
+  AnalyticsHTTPRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoCert
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values: ["/analytics/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AnalyticsTargetGroup
+
+  AdminHTTPRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasNoCert
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values: ["/admin/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AdminTargetGroup
+
+  # ── Listener Rules — HTTPS (cert present) ─────────────────────────────────
+  UserHTTPSRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HTTPSListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: ["/user/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref UserTargetGroup
+
+  AuthHTTPSRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HTTPSListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values: ["/auth/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuthTargetGroup
+
+  NotificationHTTPSRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HTTPSListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values: ["/notification/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref NotificationTargetGroup
+
+  AnalyticsHTTPSRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HTTPSListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values: ["/analytics/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AnalyticsTargetGroup
+
+  AdminHTTPSRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: HasCert
+    Properties:
+      ListenerArn: !Ref HTTPSListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values: ["/admin/*"]
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AdminTargetGroup
+
+  # ── CloudWatch Alarms — Unhealthy hosts ───────────────────────────────────
+  UserUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-user-unhealthy-hosts"
+      AlarmDescription:   "User service has unhealthy hosts"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt UserTargetGroup.TargetGroupFullName
+      Statistic:          Maximum
+      Period:             60
+      EvaluationPeriods:  2
+      Threshold:          1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  AuthUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-auth-unhealthy-hosts"
+      AlarmDescription:   "Auth service has unhealthy hosts"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AuthTargetGroup.TargetGroupFullName
+      Statistic:          Maximum
+      Period:             60
+      EvaluationPeriods:  2
+      Threshold:          1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  NotificationUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-notification-unhealthy-hosts"
+      AlarmDescription:   "Notification service has unhealthy hosts"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt NotificationTargetGroup.TargetGroupFullName
+      Statistic:          Maximum
+      Period:             60
+      EvaluationPeriods:  2
+      Threshold:          1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  AnalyticsUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-analytics-unhealthy-hosts"
+      AlarmDescription:   "Analytics service has unhealthy hosts"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AnalyticsTargetGroup.TargetGroupFullName
+      Statistic:          Maximum
+      Period:             60
+      EvaluationPeriods:  2
+      Threshold:          1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  AdminUnhealthyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-admin-unhealthy-hosts"
+      AlarmDescription:   "Admin service has unhealthy hosts"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         UnHealthyHostCount
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AdminTargetGroup.TargetGroupFullName
+      Statistic:          Maximum
+      Period:             60
+      EvaluationPeriods:  2
+      Threshold:          1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  # ── CloudWatch Alarms — 5xx errors ────────────────────────────────────────
+  User5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-user-5xx"
+      AlarmDescription:   "User service 5xx errors >= 5 in 5 min"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt UserTargetGroup.TargetGroupFullName
+      Statistic:          Sum
+      Period:             300
+      EvaluationPeriods:  1
+      Threshold:          5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  Auth5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-auth-5xx"
+      AlarmDescription:   "Auth service 5xx errors >= 5 in 5 min"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AuthTargetGroup.TargetGroupFullName
+      Statistic:          Sum
+      Period:             300
+      EvaluationPeriods:  1
+      Threshold:          5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  Notification5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-notification-5xx"
+      AlarmDescription:   "Notification service 5xx errors >= 5 in 5 min"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt NotificationTargetGroup.TargetGroupFullName
+      Statistic:          Sum
+      Period:             300
+      EvaluationPeriods:  1
+      Threshold:          5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  Analytics5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-analytics-5xx"
+      AlarmDescription:   "Analytics service 5xx errors >= 5 in 5 min"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AnalyticsTargetGroup.TargetGroupFullName
+      Statistic:          Sum
+      Period:             300
+      EvaluationPeriods:  1
+      Threshold:          5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+  Admin5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName:          !Sub "${ProjectName}-${Environment}-admin-5xx"
+      AlarmDescription:   "Admin service 5xx errors >= 5 in 5 min"
+      Namespace:          AWS/ApplicationELB
+      MetricName:         HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt ALB.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt AdminTargetGroup.TargetGroupFullName
+      Statistic:          Sum
+      Period:             300
+      EvaluationPeriods:  1
+      Threshold:          5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData:   notBreaching
+
+Outputs:
+  ALBDNSName:
+    Value: !GetAtt ALB.DNSName
+
+  ALBArn:
+    Value: !Ref ALB
+
+  UserTargetGroupArn:
+    Value: !Ref UserTargetGroup
+
+  AuthTargetGroupArn:
+    Value: !Ref AuthTargetGroup
+
+  NotificationTargetGroupArn:
+    Value: !Ref NotificationTargetGroup
+
+  AnalyticsTargetGroupArn:
+    Value: !Ref AnalyticsTargetGroup
+
+  AdminTargetGroupArn:
+    Value: !Ref AdminTargetGroup

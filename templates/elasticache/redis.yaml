@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ElastiCache Redis — subnet group and replication group.
+  Multi-AZ and auto-failover always enabled. CloudWatch logs and daily backups included.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  PrivateSubnetIds:
+    Type: String
+
+  SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+
+  RedisNodeType:
+    Type: String
+
+  RedisNumNodes:
+    Type: String
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+Resources:
+
+  # ── CloudWatch Log Groups ─────────────────────────────────────────────
+  SlowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:    !Sub "/elasticache/${ProjectName}-${Environment}/slow-logs"
+      RetentionInDays: !If [IsProd, 90, 14]
+
+  EngineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:    !Sub "/elasticache/${ProjectName}-${Environment}/engine-logs"
+      RetentionInDays: !If [IsProd, 90, 14]
+
+  # ── Subnet Group ──────────────────────────────────────────────────────
+  RedisSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      CacheSubnetGroupName: !Sub "${ProjectName}-${Environment}-redis-subnet-grp"
+      Description:          !Sub "${ProjectName} ${Environment} Redis private subnets"
+      SubnetIds:            !Split [",", !Ref PrivateSubnetIds]
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-redis-subnet-grp" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── Replication Group ─────────────────────────────────────────────────
+  RedisReplicationGroup:
+    Type: AWS::ElastiCache::ReplicationGroup
+    DependsOn:
+      - SlowLogGroup
+      - EngineLogGroup
+    Properties:
+      ReplicationGroupId:          !Sub "${ProjectName}-${Environment}-redis"
+      ReplicationGroupDescription: !Sub "${ProjectName} ${Environment} Redis"
+      Engine:                      redis
+      EngineVersion:               "7.1"
+      CacheNodeType:               !Ref RedisNodeType
+      NumCacheClusters:            !Ref RedisNumNodes
+      AutomaticFailoverEnabled:    true
+      MultiAZEnabled:              true
+      CacheSubnetGroupName:        !Ref RedisSubnetGroup
+      SecurityGroupIds:
+        - !Ref SecurityGroupId
+      AtRestEncryptionEnabled:     true
+      # Backups — 1 day preprod, 7 days prod
+      SnapshotRetentionLimit:      !If [IsProd, 7, 1]
+      SnapshotWindow:              "03:00-04:00"
+      # CloudWatch logs
+      LogDeliveryConfigurations:
+        - DestinationType: cloudwatch-logs
+          LogFormat:       text
+          LogType:         slow-log
+          DestinationDetails:
+            CloudWatchLogsDetails:
+              LogGroup: !Ref SlowLogGroup
+        - DestinationType: cloudwatch-logs
+          LogFormat:       text
+          LogType:         engine-log
+          DestinationDetails:
+            CloudWatchLogsDetails:
+              LogGroup: !Ref EngineLogGroup
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-redis" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  RedisEndpoint:
+    Value: !GetAtt RedisReplicationGroup.PrimaryEndPoint.Address
+
+  RedisPort:
+    Value: !GetAtt RedisReplicationGroup.PrimaryEndPoint.Port

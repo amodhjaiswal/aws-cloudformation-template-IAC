@@ -1,0 +1,112 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  CloudFront distribution for the admin frontend S3 bucket using Origin Access Control (OAC).
+  HTTPS-only, SPA-aware (all 403/404s rewritten to /index.html for client-side routing).
+  Custom domain: preprod=admin-preprod.{DomainName}, prod=admin.{DomainName} (when cert provided).
+  NOTE: ACM certificate must be in us-east-1 regardless of deployment region.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  BucketRegionalDomainName:
+    Type: String
+    Description: S3 bucket regional domain name (from S3 stack output)
+
+  ACMCertArn:
+    Type: String
+    Description: ACM certificate ARN (must be us-east-1). Set to "none" to use default CloudFront domain.
+
+  DomainName:
+    Type: String
+    Description: Base domain e.g. clearlink.com
+
+  CfWafWebAclArn:
+    Type: String
+    Default: ""
+    Description: ARN of the CLOUDFRONT-scope WAF WebACL (us-east-1). Leave empty for no WAF.
+
+Conditions:
+  IsProd:   !Equals [!Ref Environment, prod]
+  HasCert:  !Not [!Equals [!Ref ACMCertArn, "none"]]
+  HasCfWaf: !Not [!Equals [!Ref CfWafWebAclArn, ""]]
+
+Resources:
+
+  OAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name:                          !Sub "${ProjectName}-${Environment}-admin-frontend-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior:               always
+        SigningProtocol:               sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment:            !Sub "${ProjectName}-${Environment} admin frontend CDN"
+        Enabled:            true
+        HttpVersion:        http2and3
+        DefaultRootObject:  index.html
+        PriceClass:         !If [IsProd, PriceClass_All, PriceClass_100]
+        WebACLId:           !If [HasCfWaf, !Ref CfWafWebAclArn, !Ref AWS::NoValue]
+
+        Aliases: !If
+          - HasCert
+          - - !If [IsProd, !Sub "admin.${DomainName}", !Sub "admin-preprod.${DomainName}"]
+          - !Ref AWS::NoValue
+
+        ViewerCertificate: !If
+          - HasCert
+          - AcmCertificateArn:      !Ref ACMCertArn
+            SslSupportMethod:       sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+
+        Origins:
+          - Id:         S3AdminFrontendOrigin
+            DomainName: !Ref BucketRegionalDomainName
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+            OriginAccessControlId: !GetAtt OAC.Id
+
+        DefaultCacheBehavior:
+          TargetOriginId:       S3AdminFrontendOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          Compress:             true
+          AllowedMethods:       [GET, HEAD, OPTIONS]
+          CachedMethods:        [GET, HEAD, OPTIONS]
+          CachePolicyId:        658327ea-f89d-4fab-a63d-7e88639e58f6  # CachingOptimized
+
+        # SPA routing — send all unmatched paths back to index.html
+        CustomErrorResponses:
+          - ErrorCode:          403
+            ResponseCode:       200
+            ResponsePagePath:   /index.html
+            ErrorCachingMinTTL: 0
+          - ErrorCode:          404
+            ResponseCode:       200
+            ResponsePagePath:   /index.html
+            ErrorCachingMinTTL: 0
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-admin-frontend-cdn" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  DistributionId:
+    Value: !Ref Distribution
+
+  DistributionDomain:
+    Value: !GetAtt Distribution.DomainName
+
+  OACId:
+    Value: !GetAtt OAC.Id

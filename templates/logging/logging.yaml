@@ -1,0 +1,156 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Centralised logging buckets — VPC flow logs (S3) and ALB access logs.
+  Both buckets use DeletionPolicy: Retain so CloudFormation never fails on
+  in-flight log delivery; deploy.sh --delete empties and removes them explicitly.
+
+# Regional ELB service-account IDs for ALB access log bucket policies.
+# Pre-Aug-2022 regions require the account-based principal; post-Aug-2022
+# regions accept the delivery.logs service principal. Both statements are
+# included so the policy is correct regardless of region.
+# Source: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html
+Mappings:
+  ElbAccountId:
+    us-east-1:      { Id: "127311923021" }
+    us-east-2:      { Id: "033677994240" }
+    us-west-1:      { Id: "027434742980" }
+    us-west-2:      { Id: "797873946194" }
+    ca-central-1:   { Id: "985666609251" }
+    eu-central-1:   { Id: "054676820928" }
+    eu-west-1:      { Id: "156460612806" }
+    eu-west-2:      { Id: "652711504416" }
+    eu-west-3:      { Id: "009996457667" }
+    eu-north-1:     { Id: "897822967062" }
+    eu-south-1:     { Id: "635631232610" }
+    ap-east-1:      { Id: "754344448648" }
+    ap-northeast-1: { Id: "582318560864" }
+    ap-northeast-2: { Id: "600734575887" }
+    ap-northeast-3: { Id: "383597477331" }
+    ap-southeast-1: { Id: "114774131450" }
+    ap-southeast-2: { Id: "783225319266" }
+    ap-south-1:     { Id: "718504428378" }
+    sa-east-1:      { Id: "507241528517" }
+    me-south-1:     { Id: "076674570225" }
+    af-south-1:     { Id: "098369216593" }
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+Resources:
+
+  # ── VPC Flow Logs Bucket ───────────────────────────────────────────────────
+  VpcFlowLogsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-vpc-flow-logs-${AWS::AccountId}"
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-logs
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-vpc-flow-logs" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  VpcFlowLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref VpcFlowLogsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: FlowLogsWrite
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${VpcFlowLogsBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: FlowLogsAclCheck
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action:
+              - s3:GetBucketAcl
+              - s3:ListBucket
+            Resource: !GetAtt VpcFlowLogsBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # ── ALB Access Logs Bucket ─────────────────────────────────────────────────
+  AlbLogsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-${Environment}-alb-logs-${AWS::AccountId}"
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-logs
+            Status: Enabled
+            ExpirationInDays: 90
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-alb-logs" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  AlbLogsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AlbLogsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ElbServiceAccountWrite
+            Effect: Allow
+            Principal:
+              AWS: !Sub
+                - "arn:aws:iam::${ElbId}:root"
+                - ElbId: !FindInMap [ElbAccountId, !Ref AWS::Region, Id]
+            Action: s3:PutObject
+            Resource: !Sub "${AlbLogsBucket.Arn}/*"
+          - Sid: DeliveryServiceWrite
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${AlbLogsBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: DeliveryAclCheck
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action:
+              - s3:GetBucketAcl
+              - s3:ListBucket
+            Resource: !GetAtt AlbLogsBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+Outputs:
+  VpcFlowLogsBucketArn:
+    Value: !GetAtt VpcFlowLogsBucket.Arn
+
+  VpcFlowLogsBucketName:
+    Value: !Ref VpcFlowLogsBucket
+
+  AlbLogsBucketName:
+    Value: !Ref AlbLogsBucket

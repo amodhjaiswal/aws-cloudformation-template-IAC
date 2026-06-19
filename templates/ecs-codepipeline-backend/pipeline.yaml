@@ -1,0 +1,194 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Reusable backend service pipeline — 3 stages: GitLab source, CodeBuild (Docker build + ECR push),
+  ECS rolling deploy. ECR URI and ECS service name are derived from ProjectName/Environment/ServiceName.
+  Called once per backend service by the ecs-codepipeline-backend sub-master.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  # Short service name: user | auth | notification | analytics | admin
+  ServiceName:
+    Type: String
+
+  ECSClusterName:
+    Type: String
+    Description: ECS cluster name (fetched from main stack outputs by deploy script)
+
+  ArtifactBucketName:
+    Type: String
+    Description: Shared S3 artifact bucket (from shared stack output)
+
+  CodePipelineRoleArn:
+    Type: String
+    Description: Shared CodePipeline IAM role ARN (from shared stack output)
+
+  CodeBuildRoleArn:
+    Type: String
+    Description: Shared CodeBuild IAM role ARN (from shared stack output)
+
+  # ── Source — placeholder CodeCommit repo, replace in console with any provider
+  PlaceholderRepoName:
+    Type: String
+    Default: "placeholder-repo"
+
+  GitLabBranch:
+    Type: String
+    Default: main
+
+Resources:
+
+  # ── CodeBuild Project ─────────────────────────────────────────────────────
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-${ServiceName}-build"
+      Description: !Sub "Builds and pushes Docker image for ${ServiceName} to ECR"
+      ServiceRole: !Ref CodeBuildRoleArn
+      Artifacts:
+        Type: CODEPIPELINE
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - Name: AWS_DEFAULT_REGION
+            Value: !Ref AWS::Region
+          - Name: AWS_ACCOUNT_ID
+            Value: !Ref AWS::AccountId
+          - Name: ECR_REPO_URI
+            Value: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${ProjectName}-${Environment}-${ServiceName}"
+          - Name: CONTAINER_NAME
+            Value: !Ref ServiceName
+          - Name: IMAGE_TAG
+            Value: latest
+          - Name: NODE_ENV
+            Value: !Ref Environment
+          - Name: SECRETS_NAME
+            Value: !Sub "${ProjectName}-${Environment}-backend-secrets"
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - echo "==> Logging in to Amazon ECR..."
+                - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ECR_REPO_URI
+                - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c 1-7)
+                - echo "Image tag -> $IMAGE_TAG"
+            build:
+              commands:
+                - echo "==> Building Docker image..."
+                - docker build
+                    -t $ECR_REPO_URI:$IMAGE_TAG
+                    -t $ECR_REPO_URI:latest
+                    --build-arg NODE_ENV=$NODE_ENV
+                    --build-arg AWS_SECRETS=$SECRETS_NAME
+                    --build-arg AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
+                    .
+            post_build:
+              commands:
+                - echo "==> Pushing Docker image..."
+                - docker push $ECR_REPO_URI:$IMAGE_TAG
+                - docker push $ECR_REPO_URI:latest
+                - echo "==> Writing imagedefinitions.json..."
+                - printf '[{"name":"%s","imageUri":"%s"}]' $CONTAINER_NAME $ECR_REPO_URI:$IMAGE_TAG > imagedefinitions.json
+                - cat imagedefinitions.json
+          artifacts:
+            files:
+              - imagedefinitions.json
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: !Sub "/aws/codebuild/${ProjectName}-${Environment}-${ServiceName}"
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-${ServiceName}-build" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+  # ── CodePipeline ──────────────────────────────────────────────────────────
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Sub "${ProjectName}-${Environment}-${ServiceName}-pipeline"
+      RoleArn: !Ref CodePipelineRoleArn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref ArtifactBucketName
+      Stages:
+
+        # Stage 1 — Source: placeholder CodeCommit repo.
+        # Edit this stage in the console to switch to GitLab / GitHub / Bitbucket.
+        - Name: Source
+          Actions:
+            - Name: Source
+              ActionTypeId:
+                Category: Source
+                Owner: AWS
+                Provider: CodeCommit
+                Version: "1"
+              Configuration:
+                RepositoryName: !Ref PlaceholderRepoName
+                BranchName:     !Ref GitLabBranch
+                PollForSourceChanges: "false"
+              OutputArtifacts:
+                - Name: SourceOutput
+              RunOrder: 1
+
+        # Stage 2 — Build: docker build + push to ECR + emit imagedefinitions.json
+        - Name: Build
+          Actions:
+            - Name: BuildAndPush
+              ActionTypeId:
+                Category: Build
+                Owner: AWS
+                Provider: CodeBuild
+                Version: "1"
+              Configuration:
+                ProjectName: !Ref BuildProject
+              InputArtifacts:
+                - Name: SourceOutput
+              OutputArtifacts:
+                - Name: BuildOutput
+              RunOrder: 1
+
+        # Stage 3 — Deploy: rolling ECS update using imagedefinitions.json
+        - Name: Deploy
+          Actions:
+            - Name: DeployToECS
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: ECS
+                Version: "1"
+              Configuration:
+                ClusterName: !Ref ECSClusterName
+                ServiceName: !Sub "${ProjectName}-${Environment}-${ServiceName}"
+                FileName:    imagedefinitions.json
+              InputArtifacts:
+                - Name: BuildOutput
+              RunOrder: 1
+
+      Tags:
+        - { Key: Name,        Value: !Sub "${ProjectName}-${Environment}-${ServiceName}-pipeline" }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project,     Value: !Ref ProjectName }
+        - { Key: ManagedBy,   Value: CloudFormation }
+
+Outputs:
+  PipelineName:
+    Value: !Ref Pipeline
+
+  PipelineArn:
+    Value: !Sub "arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}"
+
+  BuildProjectName:
+    Value: !Ref BuildProject

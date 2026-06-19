@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Frontend CodePipeline sub-master — one shared S3 artifact bucket + IAM roles, then one
+  pipeline for admin-frontend.
+  Each pipeline: CodeCommit placeholder source -> CodeBuild (build + S3 sync + CF invalidation).
+  After deploying, edit the pipeline's Source stage in the AWS Console to point to your real repo.
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [preprod, prod]
+
+  ProjectName:
+    Type: String
+
+  # S3 deploy bucket (from infra stack outputs)
+  AdminFrontendBucketName:
+    Type: String
+    Description: S3 bucket for admin frontend assets (AdminFrontendBucketName from infra stack)
+
+  # CloudFront distribution ID (from infra stack outputs)
+  AdminFrontendDistributionId:
+    Type: String
+    Description: CloudFront distribution ID for admin frontend (AdminFrontendDistributionId from infra stack)
+
+  Branch:
+    Type: String
+    Default: main
+
+Resources:
+
+  # ── 1. Shared resources — artifact bucket + roles ─────────────────────────
+  SharedStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: ./shared.yaml
+      Parameters:
+        Environment:                 !Ref Environment
+        ProjectName:                 !Ref ProjectName
+        AdminFrontendDistributionId: !Ref AdminFrontendDistributionId
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+  # ── 2. Admin frontend pipeline ────────────────────────────────────────────
+  AdminFrontendPipeline:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: SharedStack
+    Properties:
+      TemplateURL: ./pipeline.yaml
+      Parameters:
+        Environment:         !Ref Environment
+        ProjectName:         !Ref ProjectName
+        ServiceName:         admin-frontend
+        DeployBucketName:    !Ref AdminFrontendBucketName
+        DistributionId:      !Ref AdminFrontendDistributionId
+        ArtifactBucketName:  !GetAtt SharedStack.Outputs.ArtifactBucketName
+        CodePipelineRoleArn: !GetAtt SharedStack.Outputs.CodePipelineRoleArn
+        CodeBuildRoleArn:    !GetAtt SharedStack.Outputs.CodeBuildRoleArn
+        Branch:              !Ref Branch
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: ManagedBy,   Value: CloudFormation }
+        - { Key: Project,     Value: !Ref ProjectName }
+
+Outputs:
+  ArtifactBucketName:
+    Value: !GetAtt SharedStack.Outputs.ArtifactBucketName
+    Description: Shared S3 artifact bucket for all frontend pipelines
+
+  AdminFrontendPipelineName:
+    Value: !GetAtt AdminFrontendPipeline.Outputs.PipelineName
